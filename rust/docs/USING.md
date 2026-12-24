@@ -149,7 +149,7 @@ You can also edit the files yourself, or write one: any `.md` file with a name i
 
 ## Skills
 
-A skill is a folder with a `SKILL.md`: instructions for one kind of work, and scripts if it needs them. It's the format that Claude Code and Codex use too. Five come with bobs: `coding`, `code-review`, `research`, `book` and `general`.
+A skill is a folder with a `SKILL.md`: instructions for one kind of work, and scripts if it needs them. It's the format that Claude Code and Codex use too. Six come with bobs: `coding`, `code-review`, `research`, `book`, `general`, and `using-bobs`, with which agents explain how bobs does things and go through a setup with you.
 
 **Using them.** Every agent gets the names and short descriptions of those that are on in its project, and opens the ones that fit. To have one used, name it in your message: `Use /research to compare these two`.
 
