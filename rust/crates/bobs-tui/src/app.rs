@@ -7,8 +7,8 @@ use crate::model::Model;
 use crate::skills::Skills;
 use crate::system::Stats;
 use bobs_proto::{
-    Card, CardKind, CardState, EVERYONE, Event, Found, JobId, ModelServer, Offered, Overview, Project, ProjectState, Reply, Request, Role,
-    Seat, Subscription, What, printable,
+    Card, CardKind, CardState, EVERYONE, Event, Found, JobId, ModelServer, Offered, OpenRouter, Overview, Project, ProjectState, Reply,
+    Request, Role, Seat, Subscription, What, printable, short_name,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -909,13 +909,27 @@ impl App {
                 match first.as_str() {
                     "claude" => self.add_card(first, CardKind::ClaudeCode(own)),
                     "codex" => self.add_card(first, CardKind::Codex(own)),
+                    "openrouter" => match second {
+                        Some(model) => {
+                            self.say("Asking OpenRouter about that model...", true);
+                            let context = context.and_then(Result::ok).unwrap_or(0);
+                            self.add_card(short_name(&model), CardKind::OpenRouter(OpenRouter { model, context, ..OpenRouter::default() }))
+                        }
+                        None => {
+                            self.say("Type the model too, such as openrouter qwen/qwen3.5-122b", false);
+                            Vec::new()
+                        }
+                    },
                     other => {
                         if let Some(url) = address(other) {
                             self.say("Asking the server which models it has...", true);
                             let context = context.and_then(Result::ok);
                             return vec![Do::Ask(Request::Models { url: url.clone() }, Purpose::Server { url, model: second, context })];
                         }
-                        self.say("Type claude, codex, or a model server's address such as http://127.0.0.1:8001/v1", false);
+                        self.say(
+                            "Type claude, codex, openrouter and a model, or a server's address such as http://127.0.0.1:8001/v1",
+                            false,
+                        );
                         Vec::new()
                     }
                 }

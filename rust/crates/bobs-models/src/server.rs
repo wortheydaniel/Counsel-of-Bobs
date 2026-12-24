@@ -74,7 +74,8 @@ fn off(e: Http) -> Error {
     Error::Off(e.to_string())
 }
 
-fn refusal(status: u16, body: &[u8]) -> Error {
+/// What a status other than 200 means, with what the server says about it.
+pub fn refusal(status: u16, body: &[u8]) -> Error {
     let text = match json::from_slice(body) {
         Ok(error) => sse::message(&error),
         Err(_) => sse::message(&json::Value::String(String::from_utf8_lossy(body).into_owned())),

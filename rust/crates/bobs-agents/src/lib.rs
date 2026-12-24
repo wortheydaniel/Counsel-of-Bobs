@@ -1,10 +1,11 @@
-//! The agents themselves: [`NativeLoop`] for models that are just a server, and [`Claude`] and [`Codex`] for the
-//! command-line agents that are signed in to the owner's account.
+//! The agents themselves: [`NativeLoop`] for models that only answer, which are a server or [`OpenRouter`], and [`Claude`]
+//! and [`Codex`] for the command-line agents that are signed in to the owner's account.
 
 mod claude;
 mod codex;
 mod history;
 mod native;
+mod openrouter;
 mod program;
 mod tools;
 mod utf8;
@@ -12,6 +13,7 @@ mod utf8;
 pub use claude::Claude;
 pub use codex::Codex;
 pub use native::{NativeLoop, Settings};
+pub use openrouter::{OpenRouter, key_file};
 pub use program::{end_leftovers, find};
 
 use bobs_models::Message;

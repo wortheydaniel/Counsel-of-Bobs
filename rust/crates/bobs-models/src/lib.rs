@@ -5,7 +5,8 @@ mod server;
 mod sse;
 
 pub use message::{Content, Function, Message, Role, ToolCall};
-pub use server::OpenAiServer;
+pub use server::{OpenAiServer, refusal};
+pub use sse::read as read_answer;
 
 use bobs_proto::{Stop, json};
 use std::fmt;

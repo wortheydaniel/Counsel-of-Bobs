@@ -238,6 +238,21 @@ fn a_server_is_added_by_pasting_its_address() {
 }
 
 #[test]
+fn a_model_at_openrouter_is_added_by_its_name() {
+    let mut app = open(150, 40, &[]);
+    keys(&mut app, "a");
+    app.on(Msg::Key(Key::Paste("openrouter".into())));
+    assert_eq!(keys(&mut app, "\n"), []);
+    assert!(shown(&mut app).contains("Type the model too"));
+    app.on(Msg::Key(Key::Paste("openrouter acme/llama-9b".into())));
+    let todo = keys(&mut app, "\n");
+    let card = adds(&todo);
+    let CardKind::OpenRouter(settings) = &card.kind else { panic!("{card:?}") };
+    // The daemon fills in the rest, because only it knows where the key is.
+    assert_eq!((card.name.as_str(), settings.model.as_str(), settings.context), ("llama", "acme/llama-9b", 0));
+}
+
+#[test]
 fn the_system_line_says_as_much_as_fits() {
     let gb = 1u64 << 30;
     let gpu = |busy, used| Gpu { busy: Some(busy), memory: Some((used * gb, 95 * gb)), ..Gpu::default() };

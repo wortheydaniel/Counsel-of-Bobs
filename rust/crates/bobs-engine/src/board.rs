@@ -1,7 +1,7 @@
 use crate::jobs::Part;
 use crate::place::{Active, Open, Place, Watching, mark};
 use crate::{Signal, jobs, plan, prompt, work};
-use bobs_agents::{Turn, find};
+use bobs_agents::{OpenRouter, Turn, find};
 use bobs_memory::Memory;
 use bobs_models::OpenAiServer;
 use bobs_proto::{
@@ -225,15 +225,21 @@ impl Board {
         if matches!(card.name.as_str(), EVERYONE | "you") {
             return Err(format!("a card can't be called {}", card.name));
         }
-        match &card.kind {
+        let fits = |max_tokens: u64, context: u64| {
+            let fine = max_tokens > 0 && max_tokens <= context / 2;
+            fine.then_some(()).ok_or("max_tokens must be above 0 and at most half of the context")
+        };
+        match &mut card.kind {
             CardKind::ModelServer(server) => {
                 OpenAiServer::new(server).map_err(|e| e.to_string())?;
-                if server.max_tokens == 0 || server.max_tokens > server.context / 2 {
-                    return Err("max_tokens must be above 0 and at most half of the context".into());
-                }
+                fits(server.max_tokens, server.context)?;
             }
             CardKind::ClaudeCode(s) => drop(find("claude", s.program.as_deref())?),
             CardKind::Codex(s) => drop(find("codex", s.program.as_deref())?),
+            CardKind::OpenRouter(s) => {
+                *s = OpenRouter::new(s, &self.home.paths.openrouter_key())?.complete()?;
+                fits(s.max_tokens, s.context)?;
+            }
         }
         let mut state = self.state();
         if state.cards.iter().any(|c| c.name == card.name) {

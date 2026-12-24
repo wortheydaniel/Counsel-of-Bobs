@@ -106,6 +106,9 @@ fn card(client: &Client, name: &str, old: &Value) -> Result<CardKind, String> {
         }
         "claude_code" => Ok(CardKind::ClaudeCode(own)),
         "codex" => Ok(CardKind::Codex(own)),
+        "openai_api" if text(old, "url").starts_with("https://openrouter.ai/") => {
+            Err(format!("save your key with `bobs key openrouter`, then: bobs card add openrouter {name} --model {}", text(old, "model")))
+        }
         "openai_api" if some("key_name").is_some() || !text(old, "url").starts_with("http://") => {
             Err("servers that need a key or https:// don't work yet".into())
         }

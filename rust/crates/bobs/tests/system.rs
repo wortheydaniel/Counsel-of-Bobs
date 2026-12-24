@@ -697,6 +697,54 @@ fn nothing_is_left_of_an_agent_after_the_daemon_was_killed() {
     assert_eq!(ticks(), after);
 }
 
+/// `curl`, as a script that knows one model at OpenRouter. What it's asked, it keeps next to itself.
+const CURL: &str = r#"#!/bin/sh
+cat > "$0.input"
+cat "$3" > "$0.key"
+printf 'HTTP/2 200 \r\n\r\n'
+case "$*" in
+  */endpoints*) echo '{"data":{"endpoints":[{"tag":"acme","context_length":64000,"supported_parameters":["tools"]}]}}' ;;
+  */key*) echo '{"data":{"limit_remaining":4.5}}' ;;
+  *) if grep -q '"role":"tool"' "$0.input"; then say='"content":"All done."'; why=stop
+     else say='"tool_calls":[{"index":0,"function":{"name":"run_shell","arguments":"{\"command\":\"cat src/a; ls ~/../..; echo made > src/b\"}"}}]'; why=tool_calls; fi
+     printf 'data: {"choices":[{"delta":{%s},"finish_reason":"%s"}]}\n\ndata: [DONE]\n' "$say" "$why" ;;
+esac
+"#;
+
+#[test]
+fn a_model_at_openrouter_works_in_the_sandbox() {
+    let f = Fixture::with(|_, _, to| say(to, "ok"));
+    let (curl, home) = (f.top.join("curl"), f.top.join("home"));
+    fs::write(&curl, CURL).unwrap();
+    fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(f.top.join("shop/src/a"), "from the project").unwrap();
+    let add = ["card", "add", "openrouter", "--model", "acme/llama-9b", "--program", curl.to_str().unwrap()];
+
+    // The key first, and never in the command itself. Put together here, so that this file has nothing that looks like one.
+    assert!(f.fails(&add).contains("bobs key openrouter"));
+    let key = format!("sk-or-v1-{}", "0a1b".repeat(16));
+    assert!(f.fails(&["key", "openrouter", &key]).contains("don't put the key in the command"));
+    assert!(typed(f.command(&["key", "openrouter"]), &format!("{key}\n")).contains("Saved"));
+    let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(home.join("config/openrouter-key")).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+
+    f.ok(&add);
+    assert!(f.ok(&["cards"]).contains("llama  OpenRouter, acme/llama-9b, 64000 tokens of context"));
+    // It costs money, so it doesn't go before what's free.
+    assert!(f.ok(&["roles"]).contains("llama  worker  priority 50"));
+    let shown = f.ok(&["send", "llama", "do it"]);
+    assert!(shown.contains("from the project") && shown.contains("All done."), "{shown}");
+    assert_eq!(fs::read_to_string(f.top.join("shop/src/b")).unwrap(), "made\n");
+    assert!(fs::read_to_string(f.top.join("curl.key")).unwrap().contains(&key));
+    assert!(f.ok(&["doctor"]).contains("llama: ok, $4.50 left"));
+    for file in ["config/cards.json", "data/projects/shop/events.jsonl", "data/projects/shop/conversations/llama.json"] {
+        assert!(!fs::read_to_string(home.join(file)).unwrap().contains(&key), "{file} has the key in it");
+    }
+
+    f.ok(&["key", "openrouter", "--clear"]);
+    assert!(f.fails(&["send", "llama", "again"]).contains("bobs key openrouter"));
+}
+
 /// Run a command and type this.
 fn typed(mut command: Command, input: &str) -> String {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();

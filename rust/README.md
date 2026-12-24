@@ -1,6 +1,6 @@
 # bobs
 
-A board in your terminal for AI agents that work on your projects: models on your own hardware, Claude Code and Codex. They work side by side, hand work to each other, and you see live what each one does.
+A board in your terminal for AI agents that work on your projects: models on your own hardware or at OpenRouter, Claude Code and Codex. They work side by side, hand work to each other, and you see live what each one does.
 
 It replaces the Python version. If you used that one, [move over](../README.md#if-you-used-the-python-version) first.
 
@@ -38,6 +38,7 @@ If `bobs` isn't found after that, the installer says what to add to your `PATH`.
 | A model of your own | A running server that speaks the OpenAI format over `http://`, such as vLLM, LM Studio, Ollama or llama.cpp, with a model that can call tools. No key: servers that ask for one don't work yet |
 | Claude Code | `claude` installed and signed in |
 | Codex | `codex` installed and signed in. The one inside the ChatGPT desktop app is found too |
+| A model at OpenRouter | `curl`, which most systems have, and [your key](docs/USING.md#openrouter). It costs credits, so give the key a limit there |
 
 On Ubuntu, the sandbox may not start, because Ubuntu limits what bubblewrap needs (`doctor` then says it can't start). Our automatic checks turn that limit off with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. It's a protection for your whole computer, so decide for yourself whether you want that.
 
@@ -72,7 +73,7 @@ The first card you add is the lead. `q` closes the board and the work goes on; `
 - **Skills that all agents share**, in every project (`s`). Agents pick the ones that fit, and can make new ones, which you read and approve. You choose which are on when you start a project.
 - **Live activity** (`p`). What each agent is doing, its commands and their output as they run, and tokens per second.
 - **Safe side by side.** Only one agent changes a project at a time. Others can look and answer meanwhile.
-- **A sandbox for your own models.** They can change the project and nothing else.
+- **A sandbox for your own models and those at OpenRouter.** They can change the project and nothing else.
 - **Work goes on without the board**, and the history survives a crash.
 - **All of it from the command line** too: `bobs send qwen "Fix the failing test"`.
 
@@ -83,11 +84,12 @@ What each kind of agent can reach:
 | Agent | Can change | Can read |
 |---|---|---|
 | Your own model | its project | its project, `.env` files too, and installed programs. Not the rest of your home folder. It has internet |
+| A model at OpenRouter | the same as your own model, in the same sandbox | the same. What it reads goes to OpenRouter and the provider that runs the model |
 | Codex | its project, in Codex's own sandbox | what Codex allows |
 | Claude Code | **whatever you can: it isn't in a sandbox** | whatever you can |
 
 - Agents run commands and change files without asking first.
-- Claude Code and Codex use your own accounts, and send what they work on to those companies. Your own models don't.
+- Claude Code and Codex use your own accounts, and send what they work on to those companies. A model at OpenRouter does that too, but only to providers that keep nothing. Your own models don't.
 - A skill steers every agent that reads it, and Claude Code runs a skill's scripts with your permissions. So read one before you approve it. Skills are stored in `skills/` in this repo: **once you push it, anyone who can see the repo can read them**.
 - What agents remember goes to every agent in that project, Claude Code too. A model of your own could pick up something bad from the internet and write it there, so look at the memory (`m`) now and then.
 - Git hooks and settings are protected from your own models in repos that exist when a run starts. You get a note if a run makes a new repo.
@@ -95,7 +97,7 @@ What each kind of agent can reach:
 ## Not there yet
 
 - Sharing models with other people.
-- Model servers and paid APIs that need a key or `https://`.
+- Model servers and paid APIs that need a key or `https://`, other than OpenRouter.
 - Antigravity and other command-line agents.
 - Linux only, because of the sandbox.
 
@@ -113,7 +115,7 @@ Codex sends whole messages, so its text doesn't appear word by word. Claude Code
 | `bobs` | the program: commands, the daemon's socket, `doctor`, `service` and `import` |
 | `bobs-tui` | the board. It only talks to the daemon |
 | `bobs-engine` | projects, cards, chats, jobs, handing out work, and the prompts |
-| `bobs-agents` | runs the agents: our own loop for model servers, Claude Code and Codex |
+| `bobs-agents` | runs the agents: our own loop for models on a server or at OpenRouter, Claude Code and Codex |
 | `bobs-models` | streams answers from model servers |
 | `bobs-http` | a small HTTP client and server |
 | `bobs-sandbox` | runs commands in bubblewrap |

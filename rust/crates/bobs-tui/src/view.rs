@@ -530,6 +530,7 @@ fn card(app: &App, s: &mut Screen, a: Area, number: usize, name: &str) {
             CardKind::ModelServer(_) => "in the sandbox",
             CardKind::ClaudeCode(_) => "your plan, with your permissions",
             CardKind::Codex(_) => "your plan, in Codex's sandbox",
+            CardKind::OpenRouter(_) => "your credits, in the sandbox",
         };
         fact("RUNS  ", place, Style::TEXT);
         let spare = a.h.saturating_sub(2 + lines.len() + 1);

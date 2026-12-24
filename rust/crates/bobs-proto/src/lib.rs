@@ -166,6 +166,8 @@ pub enum CardKind {
     ClaudeCode(Subscription),
     /// Codex, on the owner's own plan. It works in its own sandbox.
     Codex(Subscription),
+    /// A model at OpenRouter, paid from the owner's credits. Its commands always run in the sandbox.
+    OpenRouter(OpenRouter),
 }
 
 impl Card {
@@ -176,6 +178,7 @@ impl Card {
             CardKind::ModelServer(s) => s.model.clone(),
             CardKind::ClaudeCode(s) => with("Claude Code", s),
             CardKind::Codex(s) => with("Codex", s),
+            CardKind::OpenRouter(s) => format!("OpenRouter, {}", s.model),
         }
     }
 }
@@ -187,6 +190,30 @@ pub struct Subscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Where the program is, if it isn't in one of the usual places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+}
+
+/// A model at OpenRouter. The key isn't in here: it's the owner's, and it's kept apart from the cards.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenRouter {
+    /// Its name there, such as `qwen/qwen3.5-122b`.
+    pub model: String,
+    /// Tokens it can take. Without it, what OpenRouter says is filled in when the card is added.
+    #[serde(default)]
+    pub context: u64,
+    #[serde(default)]
+    pub vision: bool,
+    /// The longest single answer. It's filled in like the context.
+    #[serde(default)]
+    pub max_tokens: u64,
+    /// The only providers that may run it, by OpenRouter's names. Without any, all that don't keep what they're sent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// How hard it thinks, such as `high`. Without it, the model's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Where `curl` is, if it isn't in one of the usual places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
 }
@@ -215,16 +242,25 @@ impl ModelServer {
             (None, _) => return Err(format!("say which model: {}", names())),
         };
         let context = context.or(found.context).ok_or("the server doesn't say how much context the model has, so you have to")?;
-        let max_tokens = default_max_tokens().min(context / 4);
+        let max_tokens = max_tokens_for(context);
         Ok(ModelServer { url: url.into(), model: found.model.clone(), context, vision: false, max_tokens })
     }
 
-    /// A name for its card: `qwen` for `Qwen/qwen3.5-122b`.
     pub fn short_name(&self) -> String {
-        let last = self.model.rsplit('/').next().unwrap_or_default().to_lowercase();
-        let name: String = last.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(char::is_ascii_lowercase).take(32).collect();
-        if name.is_empty() { "model".into() } else { name }
+        short_name(&self.model)
     }
+}
+
+/// A name for a model's card: `qwen` for `Qwen/qwen3.5-122b`.
+pub fn short_name(model: &str) -> String {
+    let last = model.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let name: String = last.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(char::is_ascii_lowercase).take(32).collect();
+    if name.is_empty() { "model".into() } else { name }
+}
+
+/// The longest single answer to ask for, unless the owner says otherwise.
+pub fn max_tokens_for(context: u64) -> u64 {
+    default_max_tokens().min(context / 4)
 }
 
 fn default_max_tokens() -> u64 {
@@ -590,6 +626,9 @@ mod tests {
         let card: Card = json::from_str(text).unwrap();
         let CardKind::ModelServer(server) = &card.kind else { panic!("{card:?}") };
         assert_eq!((server.max_tokens, server.vision), (8000, false));
+        assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
+        let card: Card = json::from_str(r#"{"name":"llama","kind":"open_router","model":"acme/llama-9b"}"#).unwrap();
+        assert_eq!(card.runs_on(), "OpenRouter, acme/llama-9b");
         assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
     }
 }

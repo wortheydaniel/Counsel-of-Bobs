@@ -68,6 +68,21 @@ bobs card add codex --program ~/tools/codex
 
 `--vision` lets a model look at images in the project. `--max-tokens` is the longest single answer.
 
+### OpenRouter
+
+A card can run on a model at [OpenRouter](https://openrouter.ai). It works like a model of your own, in the same sandbox, but costs credits. So it starts at priority 50, after what's free.
+
+```sh
+bobs key openrouter                                   # paste your key; it isn't shown
+bobs card add openrouter --model qwen/qwen3.5-122b    # or on the board: press a, last row, "openrouter qwen/qwen3.5-122b"
+bobs card add openrouter careful --model qwen/qwen3.5-122b --effort high --providers fireworks/us,together/us
+```
+
+- **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read. Agents in the sandbox can't see it, and it's never in a chat, a card or a project. Claude Code works with your permissions, so it could read it.
+- **What a model can take,** its context and whether it sees images, comes from OpenRouter. `--context` and `--max-tokens` set something else.
+- **Privacy.** Only providers that don't keep what they're sent, and don't train on it, get the work. `--providers` narrows that down to the ones you name, as OpenRouter writes them. A name such as `fireworks` includes all of its variants. If no provider is left, the card says so instead of using another.
+- **Costs.** There's no limit in bobs. Set one for the key at OpenRouter. `bobs doctor` checks the key and says how much of that limit is left.
+
 ## Roles and priority
 
 Press `e` on a card. Space ticks a role, Left/Right or digits set the priority, Enter saves. Roles belong to the project, so a card can lead in one and review in another.
@@ -237,6 +252,7 @@ A job's plan has at most 12 steps. A memory note, and what you say about yoursel
 | | |
 |---|---|
 | `~/.config/bobs/` | cards, projects and what you said about yourself |
+| `~/.config/bobs/openrouter-key` | your OpenRouter key |
 | `~/.local/share/bobs/projects/NAME/events.jsonl` | everything that happened in a project |
 | `~/.local/share/bobs/projects/NAME/jobs/` | its jobs |
 | `.bobs/memory/` in a project | what its agents know |
@@ -254,6 +270,7 @@ In your projects, only the memory is stored, and in this repo only the shared sk
 | A model server isn't found | is it running, on one of the ports above, over `http://` and without a key? Otherwise type its address |
 | "claude isn't installed", but it is | add it with `--program` and the full path |
 | Claude Code or Codex fails | run `claude` or `codex` by itself once and sign in |
+| A model at OpenRouter fails | `bobs doctor` says whether the key works. "Out of usage" means that your credits or the key's limit are gone |
 | "The sandbox can't start" | `bobs doctor` says why. On Ubuntu, see the [install steps](../README.md#install) |
 | Agents fail in a project that's been moved or deleted | `bobs doctor` finds it. Take it off the list with `r`, and add it again from its new place |
 | An older version is still working | wait until it's done, or `bobs shutdown` |

@@ -2,9 +2,10 @@
 
 use crate::client::{Client, Replies};
 use crate::show::Show;
-use crate::{about, daemon, doctor, import, jobs, service, skills};
+use crate::{about, daemon, doctor, import, jobs, key, service, skills};
 use bobs_proto::{
-    Card, CardKind, EndState, ModelServer, Overview, Project, ProjectState, Reply, Request, Role, Seat, Subscription, What, printable,
+    Card, CardKind, EndState, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat, Subscription, What,
+    printable, short_name,
 };
 use bobs_store::Paths;
 use std::path::Path;
@@ -23,10 +24,14 @@ bobs - AI agents that work on your projects
   bobs card add claude [NAME]        add Claude Code, on your own plan
   bobs card add codex [NAME]         add Codex, on your own plan
        [--model M] [--program PATH]
+  bobs card add openrouter [NAME]    add a model at OpenRouter, paid from your credits
+       --model M [--providers A,B]   only these providers may run it
+       [--effort E] [--context N] [--max-tokens N] [--program PATH]
   bobs card add URL [NAME]           add a model server, such as http://127.0.0.1:8001/v1
        [--model M] [--context N] [--max-tokens N] [--vision]
   bobs card remove NAME
   bobs cards                         list them
+  bobs key openrouter                save your OpenRouter key; --clear removes it
   bobs roles [--project P]           what each card does in a project
   bobs role CARD ROLE[,ROLE]         change that: lead, worker, researcher, reviewer
        [--priority N] [--project P]  the lowest number gets the lead's work first
@@ -79,6 +84,7 @@ pub fn run(arguments: &[String]) -> Done {
         ("daemon", None) => daemon::run(&paths)?,
         ("doctor", None) => return Ok(if doctor::run(&paths)? { ExitCode::SUCCESS } else { ExitCode::FAILURE }),
         ("about", _) => about::run(&paths, rest)?,
+        ("key", _) => key::run(&paths, rest)?,
         ("service", None) => service::show(),
         ("service", Some("on")) => service::on(&paths)?,
         ("service", Some("off")) => service::off()?,
@@ -96,10 +102,10 @@ pub fn run(arguments: &[String]) -> Done {
         }
         ("cards", None) => {
             for c in overview(&Client::start(paths)?)?.cards {
-                let place = if let CardKind::ModelServer(s) = &c.card.kind {
-                    format!(" at {}, {} tokens of context", s.url, s.context)
-                } else {
-                    String::new()
+                let place = match &c.card.kind {
+                    CardKind::ModelServer(s) => format!(" at {}, {} tokens of context", s.url, s.context),
+                    CardKind::OpenRouter(s) => format!(", {} tokens of context", s.context),
+                    CardKind::ClaudeCode(_) | CardKind::Codex(_) => String::new(),
                 };
                 println!("{}  {}{}", c.card.name, printable(&c.card.runs_on()), printable(&place));
             }
@@ -294,14 +300,28 @@ fn add_project(paths: Paths, arguments: &[String]) -> Result<(), String> {
 }
 
 fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
-    let given = Given::read(arguments, &["model", "context", "max-tokens", "program"], &["vision"])?;
+    let given = Given::read(arguments, &["model", "context", "max-tokens", "program", "providers", "effort"], &["vision"])?;
     given.no_more(2)?;
-    let what = given.rest.first().ok_or("add what? claude, codex or a server's address")?;
+    let what = given.rest.first().ok_or("add what? claude, codex, openrouter or a server's address")?;
     let client = Client::start(paths)?;
     let own = || Subscription { model: given.value("model").map(Into::into), program: given.value("program").map(Into::into) };
     let (name, kind) = match what.as_str() {
         "claude" => ("claude".into(), CardKind::ClaudeCode(own())),
         "codex" => ("codex".into(), CardKind::Codex(own())),
+        "openrouter" => {
+            let model = given.value("model").ok_or("say which model: --model qwen/qwen3.5-122b")?;
+            let providers = given.value("providers").unwrap_or_default().split(',').map(str::trim).filter(|p| !p.is_empty());
+            let settings = OpenRouter {
+                model: model.into(),
+                context: given.number("context")?.unwrap_or(0),
+                vision: given.flag("vision"),
+                max_tokens: given.number("max-tokens")?.unwrap_or(0),
+                providers: providers.map(Into::into).collect(),
+                effort: given.value("effort").map(Into::into),
+                program: given.value("program").map(Into::into),
+            };
+            (short_name(model), CardKind::OpenRouter(settings))
+        }
         url => {
             let Reply::Models { models } = client.ask(&Request::Models { url: url.into() })? else {
                 return Err("the daemon gave a strange answer".into());
