@@ -63,8 +63,7 @@ bobs card add http://127.0.0.1:1234/v1 NAME --model MODEL --context TOKENS   # w
 - Go on without it, and give its work to another card.
 - Have bobs changed.
 
-**It needs a key or `https://`.** bobs has no card for that either. The choices:
-- A small relay on this computer that adds the key. It gets a card, and nothing in bobs changes. Say this before they choose: it keeps running in the background, every agent here can use it without the key, those in the sandbox too, so it needs a spending limit. And bobs takes it for a model on their own hardware: it gets work before the paid plans unless its priority number is higher, and it must never be shared with other people.
+**It needs a key or `https://`.** bobs has no card for that either. Don't put a relay or another program in between to get around it: support for it belongs in bobs itself, the way Claude Code's is. The choices:
 - Go on without it.
 - Have bobs changed.
 
