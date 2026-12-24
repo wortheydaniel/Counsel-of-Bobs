@@ -115,7 +115,7 @@ Helpers do the work in their own chats, so they remember what you discussed ther
 
 - **A card's own chat:** it does what you ask, whatever its role.
 - **Everyone:** all cards answer at once. Those that aren't the lead can only look, and stay quiet if they have nothing to add. Cards also get what was said there as background the next time you write to them.
-- **While a card works,** you can write to it. Your own models read it at their next step, Claude Code and Codex when they finish what they're doing.
+- **While a card works,** you can write to it. Your own models and those at OpenRouter read it at their next step, Claude Code and Codex when they finish what they're doing.
 - **If another agent is working in the project,** the card can only look, and the chat says so.
 - **[NEEDS YOU]** means a card can't go on without an answer. Write it in that chat.
 
@@ -192,7 +192,7 @@ bobs project add ~/code/shop --skills coding,code-review
 
 ## About you
 
-`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code and Codex get it too, so it also goes to Anthropic and OpenAI.
+`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code, Codex and models at OpenRouter get it too, so it also goes to Anthropic, OpenAI, or OpenRouter and its providers.
 
 ## Starting by itself
 
