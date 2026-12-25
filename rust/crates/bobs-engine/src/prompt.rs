@@ -3,9 +3,10 @@
 use crate::board::Member;
 use crate::place::Said;
 use bobs_memory::{Memory, relevant};
-use bobs_proto::{MemoryEntry, Project, Role, StepKind, printable};
+use bobs_proto::{Card, CardKind, Found, MemoryEntry, Project, ProjectState, Role, SkillInfo, StepKind, printable};
 use bobs_skills::Usable;
 use bobs_store::Paths;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Room for what was said in the Everyone chat, in bytes.
@@ -76,6 +77,109 @@ pub fn about_step(name: &str, project: &Project, kind: StepKind, changes: bool) 
         out += " You can look at the project, but not change anything in it.";
     }
     out
+}
+
+/// What there is, for the guide.
+pub struct Facts<'a> {
+    pub projects: &'a [ProjectState],
+    pub cards: &'a [Card],
+    /// Whether their servers answer.
+    pub up: &'a BTreeMap<String, bool>,
+    pub found: &'a [Found],
+    /// Where the owner is, if that could become a project.
+    pub folder: Option<&'a str>,
+}
+
+/// What the guide is told: how to talk with the owner, what there is, and how to have something set up.
+pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[SkillInfo]) -> String {
+    let mut out = format!(
+        "You are {name}. You help your owner set up bobs, a board where AI agents work on projects. Your owner says what they want to work \
+         on, and you choose the setup: the project, which agents work on it, as what, and with which skills. You only set things up. The \
+         work itself is done afterwards by the agents in the project, so don't do or plan it here.\n\n\
+         Your owner wants this to be easy. Use plain words and at most three short sentences. Decide what you sensibly can yourself, such \
+         as the name, the folder and who does what, and say what you chose. Ask only when you can't tell what they want to work on, and \
+         then one question. Something new gets a project of its own. Use one that's there only for more work on the same thing, or if it's \
+         clearly meant for this kind of work.\n\n\
+         To have something set up, end your reply with lines like these. bobs takes them out and does what they say, so your owner doesn't \
+         see them. Don't mention them, and write nothing after them:\n\
+         PROJECT garden-site: ~/Projects/garden-site\n\
+         CARDS claude (lead, reviewer), qwen (worker)\n\
+         SKILLS coding, code-review\n\
+         FIRST Build a small website from the texts in ~/Documents/garden.\n\n\
+         - PROJECT is first: a name in lowercase letters, digits and hyphens, and its folder. A new folder gets made. For a project that's \
+           there already, only its name.\n\
+         - CARDS lists everyone who works there, with their roles. The others are switched off there. One leads: it does what the owner asks, \
+           or hands it out. A worker does what the lead hands out and may change files. A researcher finds things out and a reviewer checks \
+           work; those two only look. A reviewer should be another one than the worker, if there's one.\n\
+         - SKILLS lists the skills that fit, or none.\n\
+         - Leave out CARDS or SKILLS to keep them as they are, or as usual for a new project.\n\
+         - FIRST is last: what the owner wants done, for the lead, who doesn't see this chat. Pass on everything they said about it, also \
+           where files are. Leave it out if they only want something set up or changed.\n\
+         - A new card needs a line before that: ADD, a name, and what it runs on, exactly as listed below. Such as: ADD helper: codex. Do \
+           that only if the owner asks for it or there's no card yet that can do the work.\n\
+         - Leave these lines out while you still have a question, and never say that something is set up without them. Use only what's listed \
+           below. bobs says if something is missing or needs your owner's yes.\n"
+    );
+    out += "\nThe cards, which are the agents there are:\n";
+    for c in facts.cards {
+        let reach = match c.kind {
+            CardKind::ClaudeCode(_) => "can open all of the owner's files",
+            CardKind::Antigravity(_) => "can read most of the owner's files, and change only the project's",
+            CardKind::ModelServer(_) | CardKind::Codex(_) => "works with the project's files only",
+        };
+        let cost = if matches!(c.kind, CardKind::ModelServer(_)) { "the owner's own computer, free" } else { "the owner's paid plan" };
+        let off = if facts.up.get(&c.name) == Some(&false) { "; its server is off now" } else { "" };
+        out += &format!("- {}: {}; {cost}; {reach}{off}\n", c.name, printable(&c.runs_on()));
+    }
+    out += "If the work needs files from elsewhere on this computer, let one lead that can open them, and have it copy them into the project.\n";
+    let new: Vec<_> = facts.found.iter().filter_map(|f| on(f, facts.cards)).collect();
+    if !new.is_empty() {
+        out += &format!("\nWhat a new card could run on:\n- {}\n", new.join("\n- "));
+    }
+    out += "\nThe skills:\n";
+    let approved: Vec<_> = skills.iter().filter(|s| s.waiting.is_none()).collect();
+    for s in &approved {
+        let text = printable(&s.description).replace('\n', " ");
+        let end = text.floor_char_boundary(DESCRIPTION);
+        out += &format!("- {}: {}{}\n", s.name, &text[..end], if end < text.len() { "..." } else { "" });
+    }
+    if approved.is_empty() {
+        out += "- none yet\n";
+    }
+    out += "\nThe projects:\n";
+    for ProjectState { project: p, .. } in facts.projects {
+        let team = facts.cards.iter().filter(|c| !p.off.contains(&c.name));
+        let team = team.map(|c| format!("{} ({})", c.name, p.seat(c).names())).collect::<Vec<_>>().join(", ");
+        let skills = if p.skills.is_empty() { "none".into() } else { p.skills.join(", ") };
+        out += &format!("- {}, in {}. Cards: {team}. Skills: {skills}.\n", p.name, printable(&p.folder));
+    }
+    match usual {
+        Some(p) => out += &format!("Usual is what {} has, because it was used last.\n", p.name),
+        None => out += "- none yet. New ones usually go in ~/Projects.\n",
+    }
+    if let Some(folder) = facts.folder {
+        out += &format!(
+            "\nYour owner is in the folder {}, which isn't a project. Use it if they say \"here\" or \"this folder\".\n",
+            printable(folder)
+        );
+    }
+    out += "\nYou can't change or look at anything yourself here, and you don't need to. Never write BLOCKED: here; just ask.";
+    out
+}
+
+/// What was found, in the words that the guide has to use, unless there's a card for it.
+fn on(found: &Found, cards: &[Card]) -> Option<String> {
+    let have = |fits: &dyn Fn(&CardKind) -> bool| cards.iter().any(|c| fits(&c.kind));
+    let (name, there) = match found {
+        Found::ClaudeCode => ("claude".into(), have(&|k| matches!(k, CardKind::ClaudeCode(_)))),
+        Found::Codex => ("codex".into(), have(&|k| matches!(k, CardKind::Codex(_)))),
+        Found::Antigravity => ("antigravity".into(), have(&|k| matches!(k, CardKind::Antigravity(_)))),
+        Found::Model { url, offered } => {
+            let same = have(&|k| matches!(k, CardKind::ModelServer(s) if s.model == offered.model && s.is_at(url)));
+            (format!("{url} {}", offered.model), same)
+        }
+    };
+    (!there).then_some(name)
 }
 
 /// What the owner wants all agents to know about them.

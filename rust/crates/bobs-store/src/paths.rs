@@ -48,6 +48,16 @@ impl Paths {
         self.config.join("about-you.md")
     }
 
+    /// Whether the board starts with the guide.
+    pub fn guided(&self) -> PathBuf {
+        self.config.join("guided.json")
+    }
+
+    /// The guide needs a folder to be in. Nothing is kept there.
+    pub fn guide(&self) -> PathBuf {
+        self.data.join("guide")
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.run.join("daemon.sock")
     }

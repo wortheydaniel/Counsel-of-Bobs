@@ -30,6 +30,7 @@ fn overview() -> Overview {
     };
     Overview {
         daemon: 0,
+        guide: Default::default(),
         skills: Vec::new(),
         projects: vec![project("shop", &[]), project("blog", &["claude"])],
         cards: vec![

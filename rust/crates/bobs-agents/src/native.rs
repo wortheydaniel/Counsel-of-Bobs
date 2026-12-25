@@ -6,7 +6,7 @@
 use crate::tools::{Tools, list};
 use crate::{End, Host, RULES, Turn, history};
 use bobs_models::{Answer, Ask, Error, Message, Model, Piece, Role};
-use bobs_proto::json::Value;
+use bobs_proto::json::{Value, json};
 use bobs_proto::{EndState, Stop, What};
 use bobs_sandbox::Sandbox;
 use std::collections::HashMap;
@@ -51,6 +51,9 @@ pub struct NativeLoop<'a> {
 
 impl NativeLoop<'_> {
     fn instructions(&self, turn: &Turn) -> String {
+        if turn.talks {
+            return format!("{}\n\n{RULES}", turn.about);
+        }
         format!(
             "{}\n\n{}\n\n{RULES}\n\n\
              Work with your tools, and reply WITHOUT a tool call only when everything is done. Each command must finish within {} seconds. \
@@ -66,22 +69,23 @@ impl NativeLoop<'_> {
         history::resume(&mut conversation, self.instructions(turn));
         conversation.push(Message::user(turn.ask.as_str()));
         host.save(&conversation);
-        let end = self.work(&mut conversation, turn.changes, host, stop);
+        let end = self.work(&mut conversation, turn, host, stop);
         history::drop_images(&mut conversation);
         host.save(&conversation);
         end
     }
 
-    fn work(&self, talk: &mut Vec<Message>, changes: bool, host: &dyn Host, stop: &Stop) -> End {
+    fn work(&self, talk: &mut Vec<Message>, turn: &Turn, host: &dyn Host, stop: &Stop) -> End {
         let set = &self.settings;
         let tools = Tools { sandbox: self.sandbox, stop, vision: set.vision, time: set.command_time };
-        let (list, end) = (list(set.vision, changes), Instant::now() + set.run_time);
+        let list = if turn.talks { json!([]) } else { list(set.vision, turn.changes) };
+        let end = Instant::now() + set.run_time;
         // The tools' descriptions and the answer need room too.
         let tools_size = list.to_string().len() / 3;
         let most = (set.context.saturating_sub(set.max_tokens) as usize).saturating_sub(tools_size);
         let mut gauge = Gauge { known: history::size(talk), real: 1, guess: 1 };
         let mut halved = 0;
-        let (mut empty, mut cut, mut nudged) = (0, 0, false);
+        let (mut empty, mut cut, mut nudged) = (0, 0, turn.talks);
         let mut repeats: HashMap<String, u32> = HashMap::new();
         for number in 1.. {
             for text in host.messages() {

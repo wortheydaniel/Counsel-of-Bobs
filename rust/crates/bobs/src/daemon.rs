@@ -2,7 +2,7 @@
 
 use bobs_engine::{Board, Sent, Watching};
 use bobs_http::read_line;
-use bobs_proto::{PROTOCOL, Reply, Request, json};
+use bobs_proto::{GUIDE, PROTOCOL, Reply, Request, json};
 use bobs_store::{Paths, listen, make_dir};
 use std::fs::{self, File, Permissions};
 use std::io::{self, BufReader, Write};
@@ -79,7 +79,7 @@ fn send(mut to: &UnixStream, reply: &Reply) -> io::Result<()> {
 }
 
 /// Answer one request. True if it was to shut down. An error means the client has gone, which stops nothing.
-fn serve(board: &Board, stream: &UnixStream) -> io::Result<bool> {
+fn serve(board: &Arc<Board>, stream: &UnixStream) -> io::Result<bool> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let request = match read_line(&mut BufReader::new(stream), MAX_REQUEST) {
@@ -147,6 +147,14 @@ fn serve(board: &Board, stream: &UnixStream) -> io::Result<bool> {
                 }
                 Err(why) => Err(why),
             },
+            Request::Guide { text, folder, follow } => match board.guide(&text, folder.as_deref(), follow) {
+                Ok(Sent { runs, watching }) => {
+                    send(stream, &Reply::Started { runs })?;
+                    return watching.map_or(Ok(()), |w| pass_on(board, GUIDE, &w, stream)).map(|()| false);
+                }
+                Err(why) => Err(why),
+            },
+            Request::Guided { on } => ok(board.set_guided(on)),
             Request::Watch { project, run, after, recent } => match board.watch(&project, run, after, recent) {
                 Ok(watching) => return pass_on(board, &project, &watching, stream).map(|()| false),
                 Err(why) => Err(why),

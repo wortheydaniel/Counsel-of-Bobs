@@ -1,7 +1,7 @@
 //! The plain command line.
 
 use crate::client::{Client, Replies};
-use crate::show::Show;
+use crate::show::{Chat, Show};
 use crate::{about, daemon, doctor, import, jobs, service, skills};
 use bobs_proto::{
     Card, CardKind, EndState, ModelOffer, ModelServer, Overview, Project, ProjectState, Reply, Request, Role, Seat, Subscription, What,
@@ -16,6 +16,9 @@ const HELP: &str = "\
 bobs - AI agents that work on your projects
 
   bobs [PROJECT]                     open the board (in a project's folder: that project)
+
+  bobs guide WHAT...                 say what you want to work on; an agent sets the project up and starts it
+  bobs mode [guided|bare]            how the board starts: with that agent, or with only the list of projects
 
   bobs project add FOLDER [NAME]     add a project
        [--skills A,B]                skills to use in it; none are on otherwise
@@ -87,6 +90,8 @@ pub fn run(arguments: &[String]) -> Done {
         ("service", Some("on")) => service::on(&paths)?,
         ("service", Some("off")) => service::off()?,
         ("import", _) => import::run(paths, rest)?,
+        ("guide", _) => return guide(paths, rest),
+        ("mode", _) => mode(paths, rest)?,
         ("project", Some("add")) => add_project(paths, &rest[1..])?,
         ("project", Some("remove")) => simple(paths, &rest[1..], |project| Request::RemoveProject { project })?,
         ("card", Some("add")) => add_card(paths, &rest[1..])?,
@@ -143,14 +148,17 @@ pub fn run(arguments: &[String]) -> Done {
             } else {
                 return Err(format!("no such command or project: {project}. Try `bobs help`"));
             };
-            // Something to start with, if you're in a folder that could be a project.
-            let folder = std::env::current_dir().ok().and_then(|d| bobs_engine::can_be_project(&own, &d).ok());
-            let folder = folder.and_then(|f| f.into_os_string().into_string().ok());
-            bobs_tui::run(Arc::new(client), open, folder)?;
+            bobs_tui::run(Arc::new(client), open, offer(&own))?;
         }
         _ => return Err(format!("no such command: {}. Try `bobs help`", arguments.join(" "))),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The folder you're in, if it could be a project.
+fn offer(paths: &Paths) -> Option<String> {
+    let folder = std::env::current_dir().ok().and_then(|d| bobs_engine::can_be_project(paths, &d).ok());
+    folder.and_then(|f| f.into_os_string().into_string().ok())
 }
 
 impl bobs_tui::Daemon for Client {
@@ -414,7 +422,39 @@ fn send(paths: Paths, arguments: &[String]) -> Done {
             println!("run {} ({})", r.run, r.card);
         }
     }
-    if given.flag("detach") { Ok(ExitCode::SUCCESS) } else { follow(replies, runs.len() > 1) }
+    if given.flag("detach") { Ok(ExitCode::SUCCESS) } else { follow(replies, if runs.len() > 1 { Chat::Several } else { Chat::One }) }
+}
+
+fn guide(paths: Paths, arguments: &[String]) -> Done {
+    let given = Given::read(arguments, &[], &[])?;
+    let folder = offer(&paths);
+    let client = Client::start(paths)?;
+    // In a project's folder, there's nothing new to offer.
+    let folder = folder.filter(|_| here(&overview(&client).map(|o| o.projects).unwrap_or_default()).is_none());
+    let mut replies = client.stream(&Request::Guide { text: given.rest.join(" "), folder, follow: true })?;
+    match replies.next() {
+        Some(Ok(Reply::Started { .. })) => follow(replies, Chat::Guide),
+        Some(Err(why)) => Err(why),
+        _ => Err("the daemon gave a strange answer".into()),
+    }
+}
+
+fn mode(paths: Paths, arguments: &[String]) -> Result<(), String> {
+    let given = Given::read(arguments, &[], &[])?;
+    given.no_more(1)?;
+    let client = Client::start(paths)?;
+    let on = match given.rest.first().map(String::as_str) {
+        Some("guided") => true,
+        Some("bare") => false,
+        Some(other) => return Err(format!("there's no mode {other}, only guided and bare")),
+        None => {
+            println!("{}", if overview(&client)?.guide.on { "guided" } else { "bare" });
+            return Ok(());
+        }
+    };
+    client.ask(&Request::Guided { on })?;
+    println!("ok");
+    Ok(())
 }
 
 fn watch(paths: Paths, arguments: &[String]) -> Done {
@@ -424,12 +464,12 @@ fn watch(paths: Paths, arguments: &[String]) -> Done {
     let run = given.number("run")?;
     let after = (run.is_some() || given.flag("all")).then_some(0);
     let replies = client.stream(&Request::Watch { project: given.project(&client)?, run, after, recent: None })?;
-    follow(replies, true)
+    follow(replies, Chat::Several)
 }
 
 /// Show events until there are no more. The exit code says how it ended; for more than one run, the worst counts.
-fn follow(replies: Replies, names: bool) -> Done {
-    let (mut show, mut worst) = (Show::new(names), None);
+fn follow(replies: Replies, chat: Chat) -> Done {
+    let (mut show, mut worst) = (Show::new(chat), None);
     for reply in replies {
         if let Reply::Event { event } = reply? {
             if show.event(&event).is_err() {

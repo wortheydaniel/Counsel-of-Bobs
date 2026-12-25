@@ -2,6 +2,7 @@
 
 mod board;
 mod discover;
+mod guide;
 mod hand;
 mod jobs;
 mod notes;

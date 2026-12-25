@@ -140,6 +140,7 @@ impl Job {
                         // Only the lead's own right to change things can be passed on.
                         helps: Some((self.card.name.clone(), role, role == Role::Worker && self.turn.changes)),
                         part: None,
+                        guide: None,
                     };
                     let started = start(&self.home, &self.place, &mut open, &member, &[], false, message).map(|s| {
                         let stop = open.active(s.run).map(|a| a.stop.clone());

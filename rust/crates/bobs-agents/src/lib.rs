@@ -43,6 +43,8 @@ pub struct Turn {
     pub mark: String,
     /// It may change the project. Without this it can only look.
     pub changes: bool,
+    /// It only has to talk, so it gets no tools, unless that can't be kept from it.
+    pub talks: bool,
     /// The skills that everyone shares. No agent may change them.
     pub skills: Option<PathBuf>,
     /// Where it can put a new skill, if it may make one.

@@ -40,6 +40,8 @@ impl Claude<'_> {
         command.arg("--append-system-prompt").arg(format!("{}\n\n{RULES}", turn.about));
         if turn.changes {
             command.args(["--permission-mode", "acceptEdits", "--allowedTools", WORK]);
+        } else if turn.talks {
+            command.args(["--tools", ""]);
         } else {
             command.args(["--tools", LOOK, "--allowedTools", LOOK]);
         }

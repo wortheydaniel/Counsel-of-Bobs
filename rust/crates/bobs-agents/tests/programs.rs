@@ -120,6 +120,9 @@ fn looking_only_means_no_tools_that_change_things() {
     f.claude(false, Some("s-0"));
     assert!(f.args("--tools Read,Glob,Grep") && f.args("--resume s-0"));
     assert!(!f.file("args").contains("Bash") && !f.file("args").contains("acceptEdits"));
+    let turn = Turn { talks: true, ..Turn::default() };
+    Claude { settings: &f.settings, project: &f.top, time: Duration::from_secs(20) }.run(&turn, None, &f, &f.stop);
+    assert!(f.file("args").contains("--tools\n\n") && !f.file("args").contains("Read"));
     let f = Fixture::new("echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"ok\"}}'");
     f.codex(false, None);
     assert!(f.args("sandbox_mode=\"read-only\"") && !f.file("args").contains("workspace-write"));

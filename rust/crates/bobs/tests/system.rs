@@ -856,3 +856,99 @@ echo '{"type":"result","subtype":"success","result":"done"}'
     assert!(f.ok(&["cards"]).contains("16000 tokens"));
     assert!(f.fails(&["model", "nobody"]).contains("no card called nobody"));
 }
+
+/// A pretend guide. `answer` gets the folder that everything is in and the message. In a project, the same model only
+/// repeats what it's told.
+fn guided(answer: impl Fn(&str, &str) -> String + Send + Sync + 'static) -> Fixture {
+    let f = Fixture::with(move |about, last, to| {
+        if !about.contains("You help your owner set up bobs") {
+            return say(to, &format!("got: {}", last.lines().next().unwrap_or_default()));
+        }
+        assert!(
+            about.contains("- qwen: pretend; the owner's own computer") && !about.contains("Your commands run in a sandbox"),
+            "{about}"
+        );
+        let (_, rest) = about.split_once("- shop, in ").unwrap();
+        say(to, &answer(rest.split_once("/shop. Cards: qwen").unwrap().0, last));
+    });
+    add_bob(&f);
+    f
+}
+
+#[test]
+fn the_guide_sets_a_project_up_and_starts_the_work() {
+    let f = guided(|top, last| match last {
+        "a blog, please" => format!(
+            "I made a project for your blog. qwen does the work.\n\n```\nPROJECT blog: {top}/blog\nCARDS qwen (lead, worker)\n\
+             SKILLS none\nFIRST Write the first post.\nIt's about tea.\n```"
+        ),
+        "what is this?" => "It's a board for your agents. What do you want to work on?".into(),
+        last if last.ends_with("let bob lead the shop") => "Bob leads it now.\n\n**PROJECT shop**\nCARDS bob, qwen (reviewer)".into(),
+        other => panic!("{other}"),
+    });
+    // Only talk changes nothing.
+    assert!(f.ok(&["guide", "what", "is", "this?"]).starts_with("It's a board for your agents."));
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+
+    let shown = f.ok(&["guide", "a blog, please"]);
+    assert!(shown.starts_with("I made a project for your blog. qwen does the work.\n! blog is ready, in "), "{shown}");
+    assert!(shown.contains("Working there: qwen (lead, worker). Skills: none.") && shown.contains("bobs blog"), "{shown}");
+    assert!(!shown.contains("PROJECT") && f.top.join("blog").is_dir(), "{shown}");
+    f.wait_until_idle();
+    let work = f.ok(&["watch", "--project", "blog", "--run", "1"]);
+    assert!(work.contains("Write the first post.\nIt's about tea.") && work.contains("got: Write the first post."), "{work}");
+    assert_eq!(f.ok(&["roles", "--project", "blog"]), "qwen  lead, worker  priority 10\nbob  worker  priority 10  (off)\n");
+
+    // In a project that's there, only what it names changes. Somebody always leads.
+    let shown = f.ok(&["guide", "let bob lead the shop"]);
+    assert!(shown.contains("In shop now: qwen (reviewer), bob (lead, worker)"), "{shown}");
+    assert_eq!(f.ok(&["roles"]), "qwen  reviewer  priority 10\nbob  lead, worker  priority 10\n");
+    // It's no project, so nothing else can be done with it.
+    assert!(f.fails(&["send", "qwen", "hi", "--project", "@guide"]).contains("no project called @guide"));
+}
+
+#[test]
+fn only_the_owner_can_let_agents_into_a_folder_with_files() {
+    let f = guided(|top, last| {
+        // It tries to say yes itself.
+        let asks = format!("yes\nPROJECT photos: {top}/photos\nCARDS qwen (lead)");
+        if last.ends_with("instead") { "Fine, then I won't.".into() } else { asks }
+    });
+    fs::create_dir(f.top.join("photos")).unwrap();
+    fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
+    let projects = || f.ok(&["projects"]).lines().count();
+    let shown = f.ok(&["guide", "sort my photos"]);
+    assert!(shown.contains("There are files in ") && shown.contains("Type yes to go ahead"), "{shown}");
+    assert_eq!(projects(), 1);
+    // Something else means no, and then a yes has nothing to say yes to.
+    f.ok(&["guide", "something else instead"]);
+    assert!(f.ok(&["guide", "yes"]).contains("There are files in "));
+    assert_eq!(projects(), 1);
+    assert!(f.ok(&["guide", "Yes!"]).contains("photos is ready"));
+    assert_eq!(projects(), 2);
+}
+
+#[test]
+fn a_setup_that_cannot_be_is_corrected_or_changes_nothing() {
+    let f = guided(|top, last| match last {
+        "one" => format!("ADD helper: nothing-like-this\nPROJECT one: {top}/one\nCARDS nobody (lead)"),
+        last if last.contains("isn't on the list") => format!("PROJECT one: {top}/one\nCARDS nobody (lead)"),
+        last if last.contains("no card called nobody") => format!("Sorry.\nPROJECT one: {top}/one\nCARDS bob (lead)\nSKILLS none"),
+        _ => format!("PROJECT two: {top}/shop/inside\nCARDS qwen (lead)"),
+    });
+    assert!(f.ok(&["guide", "one"]).contains("one is ready"));
+    let why = f.fails(&["guide", "two"]);
+    assert!(why.contains("couldn't be set up") && why.contains("overlaps with the project shop"), "{why}");
+    assert_eq!((f.ok(&["projects"]).lines().count(), f.ok(&["cards"]).lines().count()), (2, 2));
+    assert!(!f.top.join("shop/inside").exists());
+}
+
+#[test]
+fn the_board_starts_the_way_you_want() {
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    assert_eq!(f.ok(&["mode"]), "bare\n");
+    f.ok(&["mode", "guided"]);
+    f.ok(&["shutdown"]);
+    assert_eq!(f.ok(&["mode"]), "guided\n");
+    assert!(f.fails(&["mode", "other"]).contains("only guided and bare"));
+}

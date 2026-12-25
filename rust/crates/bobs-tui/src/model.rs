@@ -297,7 +297,7 @@ impl Model {
                 );
                 chat.end(event, *state, &printable(text));
             }
-            What::Cleared => {}
+            What::Opened { .. } | What::Cleared => {}
         }
     }
 }

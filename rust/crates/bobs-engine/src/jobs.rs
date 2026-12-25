@@ -170,7 +170,7 @@ fn advance(home: &Arc<Home>, place: &Arc<Place>, open: &mut Open, id: JobId, tea
             let part = Part { job: id, step: step.clone(), kind: s.kind, changes };
             let shown = if s.kind == StepKind::Work { &s.task } else { &s.title };
             let text = if s.say.is_empty() { shown.clone() } else { format!("{shown}\n\n{}", s.say) };
-            let message = Message { text: &text, ask, repeat: false, fresh: false, helps: None, part: Some(part.clone()) };
+            let message = Message { text: &text, ask, repeat: false, fresh: false, helps: None, part: Some(part.clone()), guide: None };
             let name = member.card.name.clone();
             changed = true;
             // Before it starts, so its end finds the step running.
