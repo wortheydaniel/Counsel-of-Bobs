@@ -2,6 +2,26 @@
 
 [Installing and a first run](../README.md) come first.
 
+## The guide
+
+There are two ways to start, and `g` in the list of projects switches between them, or `bobs mode guided` and `bobs mode bare`. Both make the same kind of project, and everything under this heading can also be done by hand.
+
+- **Bare** is how bobs comes: a list of projects. You choose the folder, the agents, their roles and the skills yourself.
+- **Guided:** next to the list, you tell an agent what you want to work on. It chooses all of that, and the lead gets started.
+
+```
+You: I want a small website for my garden. The texts are in ~/Documents/garden.
+```
+
+When it's set up, the project opens by itself. You can also have something changed that's there already, such as "leave codex out of shop" or "let qwen lead the blog", or have an agent added that this computer has.
+
+- **Who it is:** the first card you added. If its model server is off, another card does it. Without any card, you pick one first.
+- **What it does:** it only says what it wants set up. bobs checks that and does it, and the chat says what came of it. It can't approve skills, remove anything or open files.
+- **What it starts from:** what you don't mention is as in the project you used last.
+- **A folder that has files in it** needs your yes, because the agents there can change them. Type `yes`, or say what you'd like instead.
+
+With nothing typed, the arrow keys go to the list. Esc shows the other keys, and `t` goes back to the guide. From the command line: `bobs guide "I want a small website for my garden"`.
+
 ## Projects
 
 A project is a folder that agents work in. `bobs` shows the list; `bobs` inside a project's folder opens that project. In another folder, **Use this folder** is selected, so Enter makes that one a project. It isn't offered for your home folder or one that overlaps with a project.
@@ -13,6 +33,7 @@ A project is a folder that agents work in. `bobs` shows the list; `bobs` inside 
 | a | open an existing folder |
 | n | make a new folder and start a project in it. Type a full path or one from `~`; anything else is made in the folder you started `bobs` in |
 | s | [skills](#skills) |
+| g | start with [the guide](#the-guide) or without it |
 | r | take a project off the list. Its folder and history stay |
 | q | quit |
 

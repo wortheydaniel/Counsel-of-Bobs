@@ -4,8 +4,8 @@ use crate::keys::Key;
 use crate::model::tests::{asked, ended, event, text, tool};
 use crate::system::Gpu;
 use bobs_proto::{
-    Card, CardState, EndState, Job, JobState, MemoryChange, MemoryEntry, MemoryKind, ModelOffer, ModelServer, Offered, Overview, Project,
-    Reply, Request, Running, Seat, SkillFile, SkillInfo, SkillOffer, Step, StepKind, StepState, Subscription, What,
+    Card, CardState, EndState, Event, Job, JobState, MemoryChange, MemoryEntry, MemoryKind, ModelOffer, ModelServer, Offered, Overview,
+    Project, Reply, Request, Running, Seat, SkillFile, SkillInfo, SkillOffer, Step, StepKind, StepState, Subscription, What,
 };
 
 const NOW: u64 = 1_798_130_030_000;
@@ -759,4 +759,120 @@ fn a_model_server_card_can_move_to_another_server() {
     assert_eq!(app.on(Msg::Answer(purpose.clone(), Ok(Reply::Models { models }))), []);
     let todo = keys(&mut app, "\n");
     assert!(matches!(changes(&todo).1, CardKind::ModelServer(s) if s.model == "a" && s.url == *url));
+}
+
+/// The board as it starts with the guide.
+fn with_guide(width: usize, cards: bool) -> (App, Vec<Do>) {
+    let mut app = App::new(width, 40, None, Some("/tmp/here".into()));
+    app.now = NOW;
+    let mut all = overview();
+    all.guide.on = true;
+    if !cards {
+        all.cards.clear();
+    }
+    let todo = app.on(Msg::Overview(all));
+    (app, todo)
+}
+
+fn told(text: &str) -> Vec<Do> {
+    let folder = Some("/tmp/here".into());
+    vec![Do::Ask(Request::Guide { text: text.into(), folder, follow: false }, Purpose::Tell(String::new()))]
+}
+
+#[test]
+fn the_guide_is_there_to_talk_to_from_the_start() {
+    let (mut app, todo) = with_guide(150, true);
+    assert_eq!(todo, [Do::Open("@guide".into())]);
+    let shows = shown(&mut app);
+    for want in ["1 shop [IDLE]", "+ Use this folder", " GUIDE ", "Tell me what you want to work on", "▸ guide ❯", "↑↓ your projects"]
+    {
+        assert!(shows.contains(want), "{want}:\n{shows}");
+    }
+    // No key comes first, and it stays a conversation.
+    assert_eq!(keys(&mut app, "quite a big garden\n"), told("quite a big garden"));
+    let say = |app: &mut App, what| app.on(Msg::Event(0, event(1, "claude", true, what)));
+    say(&mut app, asked("quite a big garden"));
+    say(&mut app, text("I'll make it.\nPROJECT garden: ~/garden\nCARDS claude (lead)"));
+    let shows = shown(&mut app);
+    assert!(shows.contains("claude: I'll make it.") && !shows.contains("PROJECT") && shows.contains("▸ guide ❯"), "{shows}");
+    say(&mut app, What::Note { text: "Type yes to go ahead.".into() });
+    say(&mut app, ended(EndState::Done, "I'll make it."));
+    let shows = shown(&mut app);
+    assert!(shows.contains("claude: I'll make it.") && shows.contains("bobs: Type yes to go ahead."), "{shows}");
+
+    // With nothing typed, the arrows and Enter are for the projects.
+    app.on(Msg::Key(Key::Up));
+    app.on(Msg::Key(Key::Up));
+    assert!(app.prompt.is_none() && shown(&mut app).contains("t tell the guide"));
+    assert_eq!(app.on(Msg::Key(Key::Enter)), [Do::Open("shop".into())]);
+    // Going back shows it again.
+    assert_eq!(app.on(Msg::Key(Key::Esc)), [Do::Open("@guide".into())]);
+    assert!(app.prompt.is_some());
+}
+
+#[test]
+fn what_the_guide_sets_up_opens_by_itself() {
+    let garden = |app: &App| {
+        let mut all = app.overview.clone();
+        all.projects.push(ProjectState {
+            project: Project { name: "garden".into(), ..all.projects[0].project.clone() },
+            ..all.projects[0].clone()
+        });
+        all
+    };
+    let opened = |time| Event { time, ..event(1, "claude", true, What::Opened { project: "garden".into() }) };
+    let (mut app, _) = with_guide(150, true);
+    // What it did before you came opens nothing.
+    assert_eq!(app.on(Msg::Event(0, opened(NOW - 1))), []);
+    // The list of projects can come later than the news.
+    assert_eq!(app.on(Msg::Event(0, opened(NOW + 1))), []);
+    let all = garden(&app);
+    assert_eq!(app.on(Msg::Overview(all.clone())), [Do::Open("garden".into())]);
+    assert_eq!((app.selected.as_str(), app.prompt.is_none()), ("claude", true));
+
+    // But never while you're typing.
+    let (mut app, _) = with_guide(150, true);
+    app.on(Msg::Overview(all));
+    keys(&mut app, "and");
+    assert_eq!(app.on(Msg::Event(0, opened(NOW + 1))), []);
+    assert!(app.project.is_none() && shown(&mut app).contains("garden is ready."));
+}
+
+#[test]
+fn the_first_card_is_chosen_before_there_is_a_guide() {
+    let (mut app, todo) = with_guide(150, false);
+    assert_eq!(todo, [Do::Open("@guide".into()), Do::Ask(Request::Discover, Purpose::Found)]);
+    app.on(Msg::Answer(Purpose::Found, Ok(Reply::Found { found: found(&[]) })));
+    let text = shown(&mut app);
+    assert!(text.contains("Who should help you set things up?") && text.contains("▶ [ ] Claude Code"), "{text}");
+    assert_eq!(adds(&keys(&mut app, "\n")).name, "claude");
+    let mut all = overview();
+    all.guide.on = true;
+    app.on(Msg::Overview(all));
+    assert_eq!(keys(&mut app, "hi\n"), told("hi"));
+}
+
+#[test]
+fn the_guide_can_be_switched_on_and_off() {
+    let mut app = app(120, 30);
+    let text = shown(&mut app);
+    assert!(text.contains("g guide on") && !text.contains(" GUIDE "), "{text}");
+    assert!(matches!(&keys(&mut app, "g")[..], [Do::Ask(Request::Guided { on: true }, _)]));
+    let mut all = overview();
+    all.guide.on = true;
+    all.guide.asks = true;
+    assert_eq!(app.on(Msg::Overview(all)), [Do::Open("@guide".into())]);
+    assert!(shown(&mut app).contains("the guide waits for your yes"));
+    app.on(Msg::Key(Key::Esc));
+    assert!(matches!(&keys(&mut app, "g")[..], [Do::Ask(Request::Guided { on: false }, _)]));
+    app.on(Msg::Overview(overview()));
+    assert!(app.prompt.is_none() && !shown(&mut app).contains(" GUIDE "));
+
+    // In a narrow window they take turns.
+    let (mut app, _) = with_guide(80, true);
+    let text = shown(&mut app);
+    assert!(text.contains(" GUIDE ") && !text.contains("/code/shop"), "{text}");
+    app.on(Msg::Key(Key::Esc));
+    let text = shown(&mut app);
+    assert!(!text.contains(" GUIDE ") && text.contains("/code/shop"), "{text}");
 }

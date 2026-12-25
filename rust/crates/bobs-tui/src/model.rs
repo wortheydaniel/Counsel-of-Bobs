@@ -3,7 +3,7 @@
 use crate::screen::Style;
 use crate::term::Local;
 use crate::text::{Line, layout};
-use bobs_proto::{EVERYONE, EndState, Event, JobId, RunId, What, printable};
+use bobs_proto::{EVERYONE, EndState, Event, JobId, RunId, What, printable, split_setup};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::rc::Rc;
@@ -14,6 +14,8 @@ const LONGEST_LINE: usize = 2000;
 
 #[derive(Default)]
 pub struct Model {
+    /// It's the guide's chat. What it wants set up is for bobs, so it doesn't show.
+    guide: bool,
     chats: BTreeMap<String, Chat>,
     agents: BTreeMap<String, Agent>,
 }
@@ -43,6 +45,8 @@ pub struct Message {
     pub run: RunId,
     /// More can still come.
     open: bool,
+    /// Only what comes before a setup shows.
+    guide: bool,
     laid_out: RefCell<Option<LaidOut>>,
 }
 
@@ -115,7 +119,7 @@ impl Agent {
 impl Message {
     fn new(from: From, event: &Event, text: String) -> Self {
         let who = if from == From::You { "You".into() } else { event.agent.clone() };
-        Message { from, who, time: event.time, text, run: event.run, open: from == From::Agent, laid_out: RefCell::default() }
+        Message { from, who, time: event.time, text, run: event.run, open: from == From::Agent, guide: false, laid_out: RefCell::default() }
     }
 
     /// An agent that had nothing to add. While it's still writing, this may be the start of that.
@@ -145,7 +149,8 @@ impl Message {
         let time = Local::new(self.time);
         let mut head = vec![(Style::DIM, format!("{} {}, {}  ", time.month, time.day, time.clock())), (who, format!("{}: ", self.who))];
         let used: usize = head.iter().map(|(_, t)| crate::screen::text_width(t)).sum();
-        let mut lines = layout(&self.text, width.saturating_sub(2).max(8), body);
+        let text = if self.guide { split_setup(&self.text).0 } else { &self.text };
+        let mut lines = layout(text, width.saturating_sub(2).max(8), body);
         // Short messages fit next to the name.
         if lines.len() == 1 && used + lines[0].iter().map(|(_, t)| crate::screen::text_width(t)).sum::<usize>() <= width {
             head.append(&mut lines[0]);
@@ -161,6 +166,10 @@ impl Message {
 }
 
 impl Model {
+    pub fn new(guide: bool) -> Self {
+        Model { guide, ..Model::default() }
+    }
+
     pub fn chat(&self, name: &str) -> &[Message] {
         self.chats.get(name).map_or(&[], |c| &c.messages)
     }
@@ -249,6 +258,7 @@ impl Model {
                 act(agent, Action::Writing);
                 let gap = std::mem::take(&mut agent.runs[at].gap);
                 let message = chat.answer(event);
+                message.guide = self.guide;
                 if gap && !message.text.is_empty() {
                     message.text.truncate(message.text.trim_end().len());
                     message.text.push_str("\n\n");
@@ -279,7 +289,12 @@ impl Model {
             }
             What::Note { text } => {
                 agent.line(Kind::Note, &format!("! {}", printable(text)));
-                chat.messages.push(Message::new(From::Note, event, printable(text)));
+                let mut note = Message::new(From::Note, event, printable(text));
+                if self.guide {
+                    // What is set up, and whether the owner has to say yes, never comes from an agent.
+                    note.who = "bobs".into();
+                }
+                chat.messages.push(note);
             }
             What::Ended { state, text } => {
                 agent.runs.remove(at);
@@ -318,7 +333,7 @@ impl Chat {
         if answered {
             let message = self.answer(event);
             // The whole answer counts when the pieces had thinking mixed in, or there were none.
-            if message.text.trim().is_empty() || message.text.contains("</think>") {
+            if message.guide || message.text.trim().is_empty() || message.text.contains("</think>") {
                 message.text = text.into();
             }
         }

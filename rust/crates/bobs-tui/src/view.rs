@@ -53,8 +53,8 @@ pub fn draw(app: &mut App, s: &mut Screen) {
         jobs::notes(app, s);
     } else if app.browser.is_some() {
         browser(app, s);
-    } else if app.project.is_none() {
-        projects(app, s);
+    } else if app.project.is_none() && app.picker.is_none() {
+        if app.overview.guide.on { guided(app, s, body) } else { projects(app, s, s.width) }
     } else if app.picker.is_some() {
         picker(app, s);
     } else if app.swap.is_some() {
@@ -128,14 +128,15 @@ fn header(app: &App, s: &mut Screen) {
 
     let label = |s: &mut Screen, y: usize, text: &str| s.put(0, y, w, text, Style::DIM);
     let mut x = label(s, 1, " WORKING   ");
-    let running: Vec<_> = app.overview.projects.iter().filter(|p| !p.running.is_empty()).collect();
+    let running = app.overview.projects.iter().map(|p| (p.project.name.as_str(), &p.running));
+    let running: Vec<_> = running.chain([("guide", &app.overview.guide.running)]).filter(|(_, r)| !r.is_empty()).collect();
     if running.is_empty() {
         s.put(x, 1, w - 1, "nobody", Style::TEXT);
     }
-    for (i, p) in running.iter().enumerate() {
-        let names: Vec<_> = p.running.iter().map(|r| r.agent.as_str()).collect();
+    for (i, (project, runs)) in running.iter().enumerate() {
+        let names: Vec<_> = runs.iter().map(|r| r.agent.as_str()).collect();
         x = s.put(x, 1, w - 1, if i > 0 { "   │   " } else { "" }, Style::DIM);
-        x = s.put(x, 1, w - 1, &p.project.name, Style::BRIGHT);
+        x = s.put(x, 1, w - 1, project, Style::BRIGHT);
         x = s.put(x, 1, w - 1, &format!("  {}", names.join(", ")), Style::GOOD);
     }
 
@@ -151,6 +152,9 @@ fn header(app: &App, s: &mut Screen) {
     }
 
     let mut needs = Vec::new();
+    if app.overview.guide.asks {
+        needs.push(("the guide waits for your yes".into(), Style::ASK));
+    }
     for p in &app.overview.projects {
         needs.extend(p.blocked.iter().map(|c| (format!("{} in {} needs your answer", capital(c), p.project.name), Style::ASK)));
         for job in p.jobs.iter().filter(|j| j.needs_you()) {
@@ -219,43 +223,68 @@ fn system(stats: &Stats, room: usize) -> Vec<String> {
     parts
 }
 
-fn projects(app: &App, s: &mut Screen) {
+/// How wide the list of projects is next to the guide, or None if they take turns.
+fn beside(app: &App) -> Option<usize> {
+    let body = Area { x: 0, y: 0, w: app.width, h: 0 };
+    (!app.narrow()).then(|| left(app, body).w)
+}
+
+/// Whether a click there is meant for the guide.
+pub fn is_guide(app: &App, x: usize) -> bool {
+    beside(app).is_some_and(|w| x > w)
+}
+
+/// The list of projects, and next to it the chat with the guide. In a narrow window, whichever you're using.
+fn guided(app: &mut App, s: &mut Screen, body: Area) {
+    let talking = app.prompt.as_ref().is_some_and(|p| p.what == Typing::Guide);
+    let at = match beside(app) {
+        Some(w) => {
+            projects(app, s, w);
+            Area { x: w + 1, w: body.w - w - 1, ..body }
+        }
+        None if talking => body,
+        None => return projects(app, s, s.width),
+    };
+    frame(s, at, talking);
+    s.put(at.x + 2, at.y, at.right() - 1, " GUIDE ", Style::WHITE);
+    let hint = "Tell me what you want to work on, in your own words. I'll make the project, choose who works on it and with which skills, \
+                and get them started.\n\nSuch as: I want a small website for my garden. The texts are in ~/Documents/garden.\n\n\
+                You can also have something changed: which agents work in a project, who leads, or what skills they use.";
+    talk(app, s, at, EVERYONE, hint);
+}
+
+fn projects(app: &App, s: &mut Screen, w: usize) {
     let all = &app.overview.projects;
     let rows = app.project_rows();
     let (first, fits) = project_window(app.row, rows, s.height);
     for i in (first..rows).take(fits) {
         let (y, on) = (LIST_TOP + (i - first) * LIST_ROW, i == app.row);
         let strong = if on { Style::WHITE } else { Style::BRIGHT };
-        let x = s.put(1, y, s.width, if on { "▶ " } else { "  " }, Style::ACCENT);
+        let x = s.put(1, y, w, if on { "▶ " } else { "  " }, Style::ACCENT);
         let below = if let Some(p) = all.get(i) {
-            let x = s.put(x, y, s.width, &format!("{} ", i + 1), Style::DIM);
-            let x = s.put(x, y, s.width, &p.project.name, strong);
+            let x = s.put(x, y, w, &format!("{} ", i + 1), Style::DIM);
+            let x = s.put(x, y, w, &p.project.name, strong);
             let (badge, style) = project_badge(p);
-            let x = s.put(x + 1, y, s.width, &badge, style);
+            let x = s.put(x + 1, y, w, &badge, style);
             let ago = if p.last == 0 { "new".into() } else { format!("{} ago", duration(app.now.saturating_sub(p.last))) };
-            s.put(x + 2, y, s.width, &ago, Style::DIM);
+            s.put(x + 2, y, w, &ago, Style::DIM);
             p.project.folder.as_str()
         } else if let Some(folder) = app.offer().filter(|_| i == all.len()) {
-            s.put(x, y, s.width, "+ Use this folder", strong);
+            s.put(x, y, w, "+ Use this folder", strong);
             folder
         } else if i + 2 == rows {
-            s.put(x, y, s.width, "+ Open an existing folder", strong);
-            "Choose a folder you already have. Nothing in it changes until you ask an agent for something."
+            s.put(x, y, w, "+ Open an existing folder", strong);
+            let long = "Choose a folder you already have. Nothing in it changes until you ask an agent for something.";
+            if text_width(long) + 6 > w { "Choose a folder you already have." } else { long }
         } else {
-            s.put(x, y, s.width, "+ Make a new folder", strong);
+            s.put(x, y, w, "+ Make a new folder", strong);
             "Start an empty project."
         };
-        s.put(5, y + 1, s.width - 1, below, if on { Style::TEXT } else { Style::DIM });
+        s.put(5, y + 1, w - 1, below, if on { Style::TEXT } else { Style::DIM });
     }
     let y = LIST_TOP + rows * LIST_ROW;
-    if all.is_empty() && y + 1 < s.height {
-        s.put(
-            3,
-            y,
-            s.width - 1,
-            "No projects yet. A project is a folder that your agents work in, with its own chats and history.",
-            Style::DIM,
-        );
+    if all.is_empty() && !app.overview.guide.on && y + 1 < s.height {
+        s.put(3, y, w - 1, "No projects yet. A project is a folder that your agents work in, with its own chats and history.", Style::DIM);
     }
 }
 
@@ -347,9 +376,14 @@ pub fn choice_at(row: usize, rows: usize, height: usize, y: usize) -> Option<usi
 fn picker(app: &App, s: &mut Screen) {
     let Some(picker) = &app.picker else { return };
     let w = s.width - 1;
-    s.put(3, HEADER + 1, w, "Who works in this project?", Style::WHITE);
+    let guide = app.project.is_none();
+    s.put(3, HEADER + 1, w, if guide { "Who should help you set things up?" } else { "Who works in this project?" }, Style::WHITE);
     let looking = picker.found.is_none();
-    let hint = if looking { "Looking for agents and models on this computer..." } else { "Enter adds one, or switches it on or off here." };
+    let hint = match (looking, guide) {
+        (true, _) => "Looking for agents and models on this computer...",
+        (_, true) => "Enter picks one. You tell it what you want to work on, and it sets that up with you.",
+        _ => "Enter adds one, or switches it on or off here.",
+    };
     s.put(3, HEADER + 2, w, hint, if looking { Style::WARN } else { Style::DIM });
     let choices = app.choices();
     let row = picker.row.min(choices.len() - 1);
@@ -598,22 +632,26 @@ fn chat(app: &mut App, s: &mut Screen, a: Area) {
     s.put(a.x + 2, a.y, end, &format!(" CHAT // {} ", name.to_uppercase()), Style::WHITE);
     let (badge, style) = badge(app, &name);
     s.put(end.saturating_sub(badge.chars().count() + 3), a.y, end, &format!(" {badge} "), style);
+    let hint = if name == EVERYONE {
+        "Everyone answers here at the same time. The lead does the work you ask for. Press Enter to write."
+    } else {
+        "No messages yet. Press Enter to write one."
+    };
+    talk(app, s, a, &name, hint);
+}
 
+/// What was said in a chat, and what's going on in it now. `hint` is for an empty one.
+fn talk(app: &mut App, s: &mut Screen, a: Area, name: &str, hint: &str) {
     let w = a.w.saturating_sub(4);
-    let messages: Vec<_> = app.model.chat(&name).iter().filter(|m| !m.is_pass()).map(|m| m.lines(w)).collect();
+    let messages: Vec<_> = app.model.chat(name).iter().filter(|m| !m.is_pass()).map(|m| m.lines(w)).collect();
     // An empty line after each message, and what's going on now at the end.
     let mut tail: Vec<Line> = Vec::new();
-    for (who, live) in app.model.live(&name) {
+    for (who, live) in app.model.live(name) {
         let time = duration(app.now.saturating_sub(live.action_since));
         let text = clip(&format!("{}: {}", capital(who), describe(live)), w.saturating_sub(time.len() + 4));
         tail.push(vec![(Style::GOOD, "● ".into()), (Style::DIM, format!("{text}  {time}"))]);
     }
     if messages.is_empty() && tail.is_empty() {
-        let hint = if name == EVERYONE {
-            "Everyone answers here at the same time. The lead does the work you ask for. Press Enter to write."
-        } else {
-            "No messages yet. Press Enter to write one."
-        };
         tail.extend(layout(hint, w, Style::DIM));
     }
     scrolled(s, a, &messages, &tail, &mut app.scroll);
@@ -740,6 +778,7 @@ fn bottom(app: &App, s: &mut Screen) {
         }
         let label = match p.what {
             Typing::Message => format!(" ▸ {} ❯ ", app.selected),
+            Typing::Guide => " ▸ guide ❯ ".into(),
             Typing::NewProject => " folder for the new project ❯ ".into(),
             Typing::ExistingProject => " folder to add ❯ ".into(),
             Typing::Card => " server address (Ctrl+V pastes) ❯ ".into(),
@@ -768,7 +807,10 @@ fn bottom(app: &App, s: &mut Screen) {
         let under = shown.get(p.cursor).copied().unwrap_or(' ');
         let x = s.put(x, y, w, &under.to_string(), Style::CURSOR);
         let after: String = shown.iter().skip(p.cursor + 1).collect();
-        s.put(x, y, w, &after, Style::WHITE);
+        let x = s.put(x, y, w, &after, Style::WHITE);
+        if p.what == Typing::Guide && p.text.is_empty() {
+            s.put(x + 1, y, w, "what do you want to work on?   ↑↓ your projects   Esc keys", Style::HELP);
+        }
         return;
     }
     if let Some((text, good)) = app.flash() {
@@ -817,6 +859,20 @@ fn bottom(app: &App, s: &mut Screen) {
         &[("↑↓", "select"), ("⏎", "add or switch on/off"), ("r", "look again"), ("Esc", "done"), ("q", "quit")]
     } else if app.swap.is_some() {
         &[("↑↓", "select"), ("⏎", "swap to it"), ("r", "ask again"), ("Esc", "back"), ("q", "quit")]
+    } else if app.project.is_none() && app.overview.guide.on {
+        &[
+            ("↑↓", "select"),
+            ("⏎", "open"),
+            ("t", "tell the guide"),
+            ("x", "stop it"),
+            ("c", "clear"),
+            ("a", "open a folder"),
+            ("n", "new folder"),
+            ("s", "skills"),
+            ("r", "remove from list"),
+            ("g", "guide off"),
+            ("q", "quit"),
+        ]
     } else if app.project.is_none() {
         &[
             ("↑↓", "select"),
@@ -825,6 +881,7 @@ fn bottom(app: &App, s: &mut Screen) {
             ("n", "new folder"),
             ("s", "skills"),
             ("r", "remove from list"),
+            ("g", "guide on"),
             ("q", "quit"),
         ]
     } else if app.narrow() {

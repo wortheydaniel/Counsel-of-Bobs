@@ -8,8 +8,8 @@ use crate::skills::Skills;
 use crate::swap::Swap;
 use crate::system::Stats;
 use bobs_proto::{
-    Card, CardKind, CardState, EVERYONE, Event, Found, JobId, ModelServer, Offered, Overview, Project, ProjectState, Reply, Request, Role,
-    Seat, Subscription, What, printable,
+    Card, CardKind, CardState, EVERYONE, Event, Found, GUIDE, JobId, ModelServer, Offered, Overview, Project, ProjectState, Reply, Request,
+    Role, Seat, Subscription, What, printable,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -82,6 +82,8 @@ pub enum Purpose {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Typing {
     Message,
+    /// What you want to work on, for the guide.
+    Guide,
     NewProject,
     ExistingProject,
     Card,
@@ -197,6 +199,8 @@ pub struct App {
     pub notes: Option<Notes>,
     /// The open project is new, so its skills are chosen after its agents.
     starting: bool,
+    /// The guide has set this project up. It opens once it's in the overview.
+    ready: Option<String>,
     flash: Option<(String, bool, u64)>,
     opened: u64,
 }
@@ -230,6 +234,7 @@ impl App {
             jobs: None,
             notes: None,
             starting: false,
+            ready: None,
             flash: None,
             opened: 0,
         }
@@ -311,6 +316,49 @@ impl App {
         todo
     }
 
+    /// Show the list of projects, with the guide next to it if that's how the owner wants it.
+    fn show_list(&mut self) -> Vec<Do> {
+        self.project = None;
+        (self.picker, self.roles, self.swap, self.starting) = (None, None, None, false);
+        (self.jobs, self.notes) = (None, None);
+        self.prompt.take_if(|p| p.what == Typing::Guide);
+        if !self.overview.guide.on {
+            return Vec::new();
+        }
+        self.model = Model::new(true);
+        self.scroll = Scroll::default();
+        self.opened = self.now;
+        let mut todo = vec![Do::Open(GUIDE.into())];
+        todo.extend(self.talk());
+        todo
+    }
+
+    /// Write to the guide. Without any card, there's nobody yet who could be one.
+    fn talk(&mut self) -> Vec<Do> {
+        if self.overview.cards.is_empty() {
+            return self.pick();
+        }
+        self.type_a(Typing::Guide);
+        Vec::new()
+    }
+
+    /// Open what the guide has set up, with the lead's chat, because that's where the work begins.
+    fn open_ready(&mut self) -> Vec<Do> {
+        let Some(at) = self.overview.projects.iter().position(|p| Some(&p.project.name) == self.ready.as_ref()) else { return Vec::new() };
+        let name = self.ready.take().unwrap_or_default();
+        self.row = at;
+        if self.prompt.as_ref().is_some_and(|p| !p.text.is_empty()) {
+            self.say(format!("{name} is ready. You can open it in the list."), true);
+            return Vec::new();
+        }
+        self.prompt = None;
+        let todo = self.open(name);
+        if let Some(lead) = self.lead().map(String::from) {
+            self.select(lead);
+        }
+        todo
+    }
+
     /// Show what could work here, and look for more.
     fn pick(&mut self) -> Vec<Do> {
         self.picker = Some(Picker::default());
@@ -356,6 +404,7 @@ impl App {
             Msg::Size(width, height) => (self.width, self.height) = (width, height),
             Msg::Overview(overview) => {
                 let first = self.up.replace(true).is_none();
+                let changed = self.overview.guide.on != overview.guide.on;
                 self.overview = overview;
                 if first && self.project.is_none() && self.offer().is_some() {
                     self.row = self.overview.projects.len();
@@ -364,10 +413,13 @@ impl App {
                 if let Some(picker) = &mut self.picker {
                     picker.busy = false;
                 }
-                if self.project.is_some() && self.state().is_none() {
-                    self.project = None; // it was removed
-                    (self.picker, self.roles, self.swap, self.starting) = (None, None, None, false);
-                    (self.jobs, self.notes) = (None, None);
+                let gone = self.project.is_some() && self.state().is_none();
+                if gone || self.project.is_none() && changed {
+                    return self.show_list();
+                }
+                if self.project.is_none() && self.picker.is_some() && !self.overview.cards.is_empty() {
+                    self.picker = None; // now there's somebody to talk to
+                    return self.talk();
                 }
                 if self.roles.as_ref().is_some_and(|r| self.card(&r.card).is_none()) {
                     self.roles = None;
@@ -378,30 +430,39 @@ impl App {
                 if first && self.project.is_some() && self.overview.cards.is_empty() {
                     return self.pick();
                 }
+                return self.open_ready();
             }
             Msg::DaemonGone => self.up = Some(false),
             Msg::TerminalGone => return vec![Do::Quit],
             Msg::System(stats) => self.stats = stats,
             Msg::Pasted(Ok(text)) => return self.key(Key::Paste(text)),
             Msg::Pasted(Err(why)) => self.say(why, false),
-            Msg::StartOver(generation) if generation == self.generation => self.model = Model::default(),
-            Msg::Event(generation, event) if generation == self.generation => self.event(&event),
+            Msg::StartOver(generation) if generation == self.generation => self.model = Model::new(self.project.is_none()),
+            Msg::Event(generation, event) if generation == self.generation => return self.event(&event),
             Msg::StartOver(_) | Msg::Event(..) => {}
             Msg::Answer(purpose, answer) => return self.answer(purpose, answer),
         }
         Vec::new()
     }
 
-    fn event(&mut self, event: &Event) {
+    fn event(&mut self, event: &Event) -> Vec<Do> {
         self.model.add(event);
-        if event.job.is_some() {
-            return; // what matters of it is in the overview
+        if let What::Opened { project } = &event.what
+            && self.project.is_none()
+            && event.time > self.opened
+        {
+            self.ready = Some(project.clone());
+            return self.open_ready();
+        }
+        if event.job.is_some() || self.project.is_none() {
+            return Vec::new(); // what matters of it is in the overview
         }
         let chat = if event.everyone { EVERYONE } else { &event.agent };
         let passed = matches!(&event.what, What::Ended { text, .. } if text.trim() == "PASS");
         if matches!(event.what, What::Ended { .. }) && !passed && event.time > self.opened && chat != self.selected {
             *self.unread.entry(chat.into()).or_default() += 1;
         }
+        Vec::new()
     }
 
     fn answer(&mut self, purpose: Purpose, answer: Result<Reply, String>) -> Vec<Do> {
@@ -614,6 +675,7 @@ impl App {
             Key::Home => self.row = 0,
             Key::End => self.row = last,
             Key::Char(c @ '1'..='9') if (c as usize - '1' as usize) < projects => self.row = c as usize - '1' as usize,
+            Key::Click(x, _) if self.overview.guide.on && crate::view::is_guide(self, x) => return self.talk(),
             Key::Click(_, y) => {
                 if let Some(row) = crate::view::project_at(self.row, last + 1, self.height, y) {
                     if row >= projects || row == self.row {
@@ -632,6 +694,25 @@ impl App {
                     return self.add_project(folder, false);
                 }
             },
+            Key::Char('g') => {
+                let on = !self.overview.guide.on;
+                let how = if on { "You can tell an agent here what you want to work on." } else { "The guide is off." };
+                return vec![Do::Ask(Request::Guided { on }, Purpose::Tell(format!("{how} g changes it back.")))];
+            }
+            Key::Char('t') if self.overview.guide.on => return self.talk(),
+            Key::Char('x') if self.overview.guide.on => {
+                let stop = Request::Stop { project: GUIDE.into(), card: Some(EVERYONE.into()) };
+                return vec![Do::Ask(stop, Purpose::Tell("Stopping the guide.".into()))];
+            }
+            Key::Char('c') if self.overview.guide.on => {
+                self.confirm = Some(Confirm {
+                    question: "Clear the chat with the guide? Your projects stay as they are.".into(),
+                    done: "Cleared.".into(),
+                    yes: Request::Clear { project: GUIDE.into(), card: EVERYONE.into() },
+                });
+            }
+            Key::PageUp => self.scroll_by(-(self.scroll.page.saturating_sub(1).max(1) as isize)),
+            Key::PageDown => self.scroll_by(self.scroll.page.saturating_sub(1).max(1) as isize),
             Key::Char('s') => return self.show_skills(),
             Key::Char('n') => self.type_a(Typing::NewProject),
             Key::Char('a') => self.browse(),
@@ -783,8 +864,8 @@ impl App {
             Key::Char('q') => return vec![Do::Quit],
             Key::Esc | Key::Left if self.reading && self.narrow() => self.reading = false,
             Key::Esc => {
-                self.project = None;
                 self.row = self.overview.projects.iter().position(|p| p.project.name == project).unwrap_or(0);
+                return self.show_list();
             }
             Key::Char('a') => return self.pick(),
             Key::Char('s') => return self.show_skills(),
@@ -871,6 +952,11 @@ impl App {
             Key::Ctrl('v') | Key::RightClick => return vec![Do::Paste { selected: false }],
             Key::MiddleClick => return vec![Do::Paste { selected: true }],
             Key::Esc => self.prompt = None,
+            // With nothing typed yet, you can go straight to the list.
+            Key::Up | Key::Down | Key::Click(..) if p.what == Typing::Guide && p.text.is_empty() => {
+                self.prompt = None;
+                return self.list_key(key);
+            }
             Key::Enter => {
                 let text: String = p.text.iter().collect();
                 let what = p.what;
@@ -923,6 +1009,12 @@ impl App {
                 self.scroll.top = None;
                 let (project, card) = (self.project.clone().unwrap_or_default(), self.selected.clone());
                 vec![Do::Ask(Request::Send { project, card, text: text.into(), fresh: false, follow: false }, Purpose::Tell(String::new()))]
+            }
+            Typing::Guide => {
+                self.scroll.top = None;
+                self.type_a(Typing::Guide); // it's a conversation
+                let folder = self.offer().map(String::from);
+                vec![Do::Ask(Request::Guide { text: text.into(), folder, follow: false }, Purpose::Tell(String::new()))]
             }
             Typing::NewProject | Typing::ExistingProject => self.add_project(full_path(text), what == Typing::NewProject),
             Typing::Job => self.start_job(text),
