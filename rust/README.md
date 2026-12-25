@@ -1,6 +1,6 @@
 # bobs
 
-A board in your terminal for AI agents that work on your projects: models on your own hardware, Claude Code and Codex. They work side by side, hand work to each other, and you see live what each one does.
+A board in your terminal for AI agents that work on your projects: models on your own hardware, Claude Code, Codex and Google's Antigravity. They work side by side, hand work to each other, and you see live what each one does.
 
 It replaces the Python version. If you used that one, [move over](../README.md#if-you-used-the-python-version) first.
 
@@ -38,6 +38,7 @@ If `bobs` isn't found after that, the installer says what to add to your `PATH`.
 | A model of your own | A running server that speaks the OpenAI format over `http://`, such as vLLM, LM Studio, Ollama or llama.cpp, with a model that can call tools. No key: servers that ask for one don't work yet |
 | Claude Code | `claude` installed and signed in |
 | Codex | `codex` installed and signed in. The one inside the ChatGPT desktop app is found too |
+| Antigravity | Google's Antigravity CLI: `agy` installed and signed in. Run `agy` once by itself to sign in |
 
 On Ubuntu, the sandbox may not start, because Ubuntu limits what bubblewrap needs (`doctor` then says it can't start). Our automatic checks turn that limit off with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. It's a protection for your whole computer, so decide for yourself whether you want that.
 
@@ -65,6 +66,7 @@ The first card you add is the lead. `q` closes the board and the work goes on; `
 - **Projects.** Each folder you add has its own chats, history, roles and list of switched-on cards. Several can work at once.
 - **A chat with each card**, which it remembers until you clear it.
 - **The Everyone chat.** All cards answer at the same time. The lead does what you ask for, or hands it out.
+- **Another model for a card** (`w`), whenever you like. It picks from what the agent or server offers, and the chat goes on.
 - **Roles and priority**, for each project (`e`). There's one lead. The others can be worker, researcher and reviewer in any mix.
 - **Handing out work.** The lead gives work to a role, and the free card with the lowest priority number gets it. If that card fails, the next one takes over. Nobody reviews their own work if someone else can.
 - **Jobs** (`j`), for work with several parts. The lead makes a plan, the cards do its steps, a card that didn't do the work reviews it, and mistakes go back to be fixed. If something isn't clear, it asks you. A job survives a crash and goes on where it was.
@@ -84,10 +86,12 @@ What each kind of agent can reach:
 |---|---|---|
 | Your own model | its project | its project, `.env` files too, and installed programs. Not the rest of your home folder. It has internet |
 | Codex | its project, in Codex's own sandbox | what Codex allows |
+| Antigravity | its project, in its own sandbox, plus temporary files and caches. It can't make git commits | what you can, except places with keys and logins, such as `~/.ssh` and `~/.aws`. Its commands have no internet, but it can search the web |
 | Claude Code | **whatever you can: it isn't in a sandbox** | whatever you can |
 
 - Agents run commands and change files without asking first.
-- Claude Code and Codex use your own accounts, and send what they work on to those companies. Your own models don't.
+- Claude Code, Codex and Antigravity use your own accounts, and send what they work on to those companies. Your own models don't.
+- Google [allows other programs to run `agy`](https://antigravity.google/docs/faq), but not to use its login themselves or to share an account. bobs only starts `agy`. Terms change, so look at them now and then.
 - A skill steers every agent that reads it, and Claude Code runs a skill's scripts with your permissions. So read one before you approve it. Skills are stored in `skills/` in this repo: **once you push it, anyone who can see the repo can read them**.
 - What agents remember goes to every agent in that project, Claude Code too. A model of your own could pick up something bad from the internet and write it there, so look at the memory (`m`) now and then.
 - Git hooks and settings are protected from your own models in repos that exist when a run starts. You get a note if a run makes a new repo.
@@ -96,10 +100,10 @@ What each kind of agent can reach:
 
 - Sharing models with other people.
 - Model servers and paid APIs that need a key or `https://`.
-- Antigravity and other command-line agents.
+- Other command-line agents.
 - Linux only, because of the sandbox.
 
-Codex sends whole messages, so its text doesn't appear word by word. Claude Code shows a command's output when the command ends.
+Codex sends whole messages, so its text doesn't appear word by word. Claude Code and Antigravity show a command's output when the command ends, and Antigravity doesn't show its thinking.
 
 ## Working on it
 
@@ -113,7 +117,7 @@ Codex sends whole messages, so its text doesn't appear word by word. Claude Code
 | `bobs` | the program: commands, the daemon's socket, `doctor`, `service` and `import` |
 | `bobs-tui` | the board. It only talks to the daemon |
 | `bobs-engine` | projects, cards, chats, jobs, handing out work, and the prompts |
-| `bobs-agents` | runs the agents: our own loop for model servers, Claude Code and Codex |
+| `bobs-agents` | runs the agents: our own loop for model servers, Claude Code, Codex and Antigravity |
 | `bobs-models` | streams answers from model servers |
 | `bobs-http` | a small HTTP client and server |
 | `bobs-sandbox` | runs commands in bubblewrap |

@@ -4,6 +4,7 @@ use crate::app::{App, Choice, Scroll, Typing};
 use crate::browse::Row;
 use crate::model::{Action, From, Kind, Live};
 use crate::screen::{Screen, Style, clip, text_width};
+use crate::swap::current;
 use crate::system::Stats;
 use crate::term::Local;
 use crate::text::{Line, layout};
@@ -56,11 +57,13 @@ pub fn draw(app: &mut App, s: &mut Screen) {
         projects(app, s);
     } else if app.picker.is_some() {
         picker(app, s);
+    } else if app.swap.is_some() {
+        models(app, s);
     } else if app.overview.cards.is_empty() {
         let lines = [
             ("No cards yet.", Style::WHITE),
             ("", Style::TEXT),
-            ("A card is one agent: a model on your own computer, Claude Code or Codex.", Style::TEXT),
+            ("A card is one agent: a model on your own computer, Claude Code, Codex or Antigravity.", Style::TEXT),
             (
                 "Press  a  to see what this computer has. The first one you add becomes the lead: the one that does what you ask for in Everyone.",
                 Style::BRIGHT,
@@ -359,6 +362,7 @@ fn picker(app: &App, s: &mut Screen) {
             Choice::Address => ("    ", "Type or paste a server's address".to_string(), String::new()),
             Choice::New(Found::ClaudeCode) => ("[ ] ", "Claude Code".into(), "installed here, uses your own plan".into()),
             Choice::New(Found::Codex) => ("[ ] ", "Codex".into(), "installed here, uses your own plan".into()),
+            Choice::New(Found::Antigravity) => ("[ ] ", "Antigravity".into(), "installed here, uses your own plan".into()),
             Choice::New(Found::Model { url, offered }) => ("[ ] ", offered.model.clone(), url.clone()),
             Choice::Card(name) => {
                 let about = app.card(name).map_or(String::new(), |c| match &c.card.kind {
@@ -372,6 +376,39 @@ fn picker(app: &App, s: &mut Screen) {
         let x = s.put(x, y, w, mark, if mark.contains('✓') { Style::GOOD } else { Style::DIM });
         let x = s.put(x, y, w, &format!("{name:<18}"), strong);
         s.put(x + 2, y, w, &about, Style::DIM);
+    }
+}
+
+/// The models a card can have.
+fn models(app: &App, s: &mut Screen) {
+    let Some(swap) = &app.swap else { return };
+    let Some(card) = app.card(&swap.card).map(|c| &c.card) else { return };
+    let w = s.width - 1;
+    let x = s.put(3, HEADER + 1, w, &format!("Which model should {} run on?", card.name), Style::WHITE);
+    s.put(x + 2, HEADER + 1, w, &format!("Now: {}", card.runs_on()), Style::DIM);
+    let hint = "Enter swaps it, in all projects. Its chats and roles stay.";
+    let (hint, style) = if swap.offers.is_none() { ("Asking which models there are...", Style::WARN) } else { (hint, Style::DIM) };
+    s.put(3, HEADER + 2, w, hint, style);
+    let offers = swap.offers.as_deref().unwrap_or_default();
+    let wide = offers.iter().map(|o| text_width(&o.name)).max().unwrap_or(0).min(40);
+    let (first, fits) = window(swap.row, offers.len() + 1, s.height);
+    for row in first..first + fits {
+        let (y, on) = (PICK_TOP + row - first, row == swap.row);
+        let x = s.put(1, y, w, if on { "▶ " } else { "  " }, Style::ACCENT);
+        let strong = if on { Style::WHITE } else { Style::BRIGHT };
+        let Some(offer) = offers.get(row) else {
+            let server = matches!(card.kind, CardKind::ModelServer(_));
+            s.put(x + 4, y, w, if server { "Type or paste a server's address" } else { "Type a model's name" }, strong);
+            continue;
+        };
+        let now = current(&card.kind, offer);
+        let x = s.put(x, y, w, if now { "[✓] " } else { "[ ] " }, if now { Style::GOOD } else { Style::DIM });
+        s.put(x, y, w, &offer.name, strong);
+        let id = offer.model.as_ref().filter(|m| **m != offer.name);
+        let size = offer.context.map(|c| format!("{c} tokens of context"));
+        let about = Some(&offer.about).filter(|a| !a.is_empty());
+        let about: Vec<_> = [id, about, offer.url.as_ref(), size.as_ref()].into_iter().flatten().map(String::as_str).collect();
+        s.put(x + wide.max(text_width(&offer.name)) + 2, y, w, &about.join("  ·  "), Style::DIM);
     }
 }
 
@@ -530,6 +567,7 @@ fn card(app: &App, s: &mut Screen, a: Area, number: usize, name: &str) {
             CardKind::ModelServer(_) => "in the sandbox",
             CardKind::ClaudeCode(_) => "your plan, with your permissions",
             CardKind::Codex(_) => "your plan, in Codex's sandbox",
+            CardKind::Antigravity(_) => "your plan, in its own sandbox",
         };
         fact("RUNS  ", place, Style::TEXT);
         let spare = a.h.saturating_sub(2 + lines.len() + 1);
@@ -709,7 +747,13 @@ fn bottom(app: &App, s: &mut Screen) {
             Typing::Answer(job) => format!(" ▸ job {job} ❯ "),
             Typing::Note => " note ❯ ".into(),
             Typing::Skills => " folder or git address with skills ❯ ".into(),
-            Typing::Context => " add its context size in tokens ❯ ".into(),
+            Typing::Model
+                if app.swap.as_ref().and_then(|s| app.card(&s.card)).is_some_and(|c| !matches!(c.card.kind, CardKind::ModelServer(_))) =>
+            {
+                " model's name ❯ ".into()
+            }
+            Typing::Model => " server address (Ctrl+V pastes) ❯ ".into(),
+            Typing::Context | Typing::ModelContext => " add its context size in tokens ❯ ".into(),
         };
         let x = s.put(0, y, w, &label, Style::ACCENT);
         // Keep the cursor in sight: start late enough that everything up to it fits.
@@ -771,6 +815,8 @@ fn bottom(app: &App, s: &mut Screen) {
         &[("↑↓", "select"), ("Space", "tick"), ("←→ 0-9", "priority"), ("⏎", "save"), ("Esc", "cancel")]
     } else if app.picker.is_some() {
         &[("↑↓", "select"), ("⏎", "add or switch on/off"), ("r", "look again"), ("Esc", "done"), ("q", "quit")]
+    } else if app.swap.is_some() {
+        &[("↑↓", "select"), ("⏎", "swap to it"), ("r", "ask again"), ("Esc", "back"), ("q", "quit")]
     } else if app.project.is_none() {
         &[
             ("↑↓", "select"),
@@ -788,6 +834,7 @@ fn bottom(app: &App, s: &mut Screen) {
             ("v", "chat"),
             ("p", "activity"),
             ("e", "roles"),
+            ("w", "model"),
             ("j", "jobs"),
             ("m", "memory"),
             ("s", "skills"),
@@ -804,14 +851,15 @@ fn bottom(app: &App, s: &mut Screen) {
             ("p", "activity"),
             ("x", "stop"),
             ("c", "clear"),
-            ("a", "add card"),
+            ("a", "add"),
             ("e", "roles"),
+            ("w", "model"),
             ("j", "jobs"),
             ("m", "memory"),
             ("s", "skills"),
             ("o", "on/off"),
             ("r", "remove"),
-            ("Esc", "projects"),
+            ("Esc", "back"),
             ("q", "quit"),
         ]
     };

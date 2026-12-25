@@ -40,6 +40,7 @@ pub fn run(paths: &Paths) -> Result<bool, String> {
         let state = match &card.kind {
             CardKind::ClaudeCode(s) => program("claude", s),
             CardKind::Codex(s) => program("codex", s),
+            CardKind::Antigravity(s) => program("agy", s),
             CardKind::ModelServer(server) => check(server),
         };
         good &= state.is_ok();

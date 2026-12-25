@@ -5,6 +5,7 @@ use crate::jobs::{Jobs, Notes};
 use crate::keys::Key;
 use crate::model::Model;
 use crate::skills::Skills;
+use crate::swap::Swap;
 use crate::system::Stats;
 use bobs_proto::{
     Card, CardKind, CardState, EVERYONE, Event, Found, JobId, ModelServer, Offered, Overview, Project, ProjectState, Reply, Request, Role,
@@ -59,6 +60,14 @@ pub enum Purpose {
     },
     /// List what this computer has.
     Found,
+    /// List the models this card can have.
+    Offers(String),
+    /// The same, for a server that the owner typed the address of.
+    OffersAt {
+        card: String,
+        url: String,
+        model: Option<String>,
+    },
     /// Show this project once it's added.
     Show(String),
     /// List the skills in this place, or the installed ones.
@@ -78,6 +87,10 @@ pub enum Typing {
     Card,
     /// The same, but the server didn't say how much context the model has.
     Context,
+    /// Another model for a card.
+    Model,
+    /// The same, but the server didn't say how much context the model has.
+    ModelContext,
     /// A folder or git address with skills.
     Skills,
     /// What a new job is.
@@ -177,6 +190,7 @@ pub struct App {
     pub confirm: Option<Confirm>,
     pub picker: Option<Picker>,
     pub roles: Option<Roles>,
+    pub swap: Option<Swap>,
     pub browser: Option<Browser>,
     pub skills: Option<Skills>,
     pub jobs: Option<Jobs>,
@@ -210,6 +224,7 @@ impl App {
             confirm: None,
             picker: None,
             roles: None,
+            swap: None,
             browser: None,
             skills: None,
             jobs: None,
@@ -287,7 +302,7 @@ impl App {
         self.project = Some(project.clone());
         self.starting = false;
         self.select_something();
-        (self.picker, self.roles, self.browser) = (None, None, None);
+        (self.picker, self.roles, self.swap, self.browser) = (None, None, None, None);
         (self.jobs, self.notes) = (None, None);
         let mut todo = vec![Do::Open(project)];
         if self.overview.cards.is_empty() {
@@ -351,11 +366,14 @@ impl App {
                 }
                 if self.project.is_some() && self.state().is_none() {
                     self.project = None; // it was removed
-                    (self.picker, self.roles, self.starting) = (None, None, false);
+                    (self.picker, self.roles, self.swap, self.starting) = (None, None, None, false);
                     (self.jobs, self.notes) = (None, None);
                 }
                 if self.roles.as_ref().is_some_and(|r| self.card(&r.card).is_none()) {
                     self.roles = None;
+                }
+                if self.swap.as_ref().is_some_and(|s| self.card(&s.card).is_none()) {
+                    self.swap = None;
                 }
                 if first && self.project.is_some() && self.overview.cards.is_empty() {
                     return self.pick();
@@ -392,6 +410,9 @@ impl App {
             Err(why) => {
                 self.say(why, false);
                 self.skill_error(&purpose);
+                if let Purpose::Offers(card) = &purpose {
+                    self.offered(card, None);
+                }
                 if let Some(picker) = &mut self.picker {
                     picker.busy = false;
                     if purpose == Purpose::Found {
@@ -418,6 +439,15 @@ impl App {
             Purpose::Job => self.job_answer(&reply),
             Purpose::Memory => self.memory_answer(reply),
             Purpose::SkillOffers(_) | Purpose::Skill => return self.skill_answer(purpose, reply),
+            Purpose::Offers(card) => {
+                if let Reply::CardModels { offers } = reply {
+                    self.offered(&card, Some(offers));
+                }
+            }
+            Purpose::OffersAt { card, url, model } => {
+                let Reply::Models { models } = reply else { return Vec::new() };
+                return self.offered_at(&card, &url, model.as_deref(), models);
+            }
             Purpose::Found => {
                 if let (Reply::Found { found }, Some(picker)) = (reply, &mut self.picker) {
                     (picker.found, picker.row) = (Some(found), 0);
@@ -498,6 +528,9 @@ impl App {
         if self.picker.is_some() {
             return self.picking(key);
         }
+        if self.swap.is_some() {
+            return self.swap_key(key);
+        }
         if self.roles.is_some() {
             return self.choosing_roles(key);
         }
@@ -558,6 +591,7 @@ impl App {
                 let todo = match found {
                     Found::ClaudeCode => self.add_card("claude".into(), CardKind::ClaudeCode(Subscription::default())),
                     Found::Codex => self.add_card("codex".into(), CardKind::Codex(Subscription::default())),
+                    Found::Antigravity => self.add_card("antigravity".into(), CardKind::Antigravity(Subscription::default())),
                     Found::Model { url, offered } => self.server(url.clone(), std::slice::from_ref(offered), Some(&offered.model), None),
                 };
                 if let Some(picker) = &mut self.picker {
@@ -794,6 +828,8 @@ impl App {
                     self.roles = Some(Roles { card, seat, row: 0, typed: false });
                 }
             }
+            Key::Char('w') if everyone => self.say("Select a card first. Each card has its own model.", false),
+            Key::Char('w') => return self.show_models(card),
             Key::Char('l') if !everyone => {
                 if let Some(mut seat) = self.seat(&card).filter(|s| !s.has(Role::Lead)) {
                     seat.roles.insert(0, Role::Lead);
@@ -821,7 +857,7 @@ impl App {
         self.scroll.by(lines);
     }
 
-    fn type_a(&mut self, what: Typing) {
+    pub fn type_a(&mut self, what: Typing) {
         self.prompt = Some(Prompt { what, text: Vec::new(), cursor: 0 });
         if what == Typing::Message {
             self.reading = true;
@@ -896,6 +932,7 @@ impl App {
                 let address = text.contains("://") || text.starts_with("git@");
                 self.offer_skills(Some(if address { text.into() } else { full_path(text) }))
             }
+            Typing::Model | Typing::ModelContext => self.typed_model(what, text),
             Typing::Card | Typing::Context => {
                 let mut words = text.split_whitespace().map(String::from);
                 let (first, second) = (words.next().unwrap_or_default(), words.next());
@@ -909,13 +946,14 @@ impl App {
                 match first.as_str() {
                     "claude" => self.add_card(first, CardKind::ClaudeCode(own)),
                     "codex" => self.add_card(first, CardKind::Codex(own)),
+                    "antigravity" | "agy" => self.add_card("antigravity".into(), CardKind::Antigravity(own)),
                     other => {
                         if let Some(url) = address(other) {
                             self.say("Asking the server which models it has...", true);
                             let context = context.and_then(Result::ok);
                             return vec![Do::Ask(Request::Models { url: url.clone() }, Purpose::Server { url, model: second, context })];
                         }
-                        self.say("Type claude, codex, or a model server's address such as http://127.0.0.1:8001/v1", false);
+                        self.say("Type claude, codex, antigravity, or a model server's address such as http://127.0.0.1:8001/v1", false);
                         Vec::new()
                     }
                 }
@@ -952,16 +990,17 @@ impl Roles {
 
 /// Whether a card runs on something that was found.
 fn runs(card: &Card, found: &Found) -> bool {
-    let same = |url: &str| url.trim_end_matches('/').replace("//localhost", "//127.0.0.1");
     match (&card.kind, found) {
-        (CardKind::ClaudeCode(_), Found::ClaudeCode) | (CardKind::Codex(_), Found::Codex) => true,
-        (CardKind::ModelServer(s), Found::Model { url, offered }) => s.model == offered.model && same(&s.url) == same(url),
+        (CardKind::ClaudeCode(_), Found::ClaudeCode)
+        | (CardKind::Codex(_), Found::Codex)
+        | (CardKind::Antigravity(_), Found::Antigravity) => true,
+        (CardKind::ModelServer(s), Found::Model { url, offered }) => s.model == offered.model && s.is_at(url),
         _ => false,
     }
 }
 
 /// A server's address from what people copy: with or without `http://`, `/v1` or the rest of a path.
-fn address(text: &str) -> Option<String> {
+pub fn address(text: &str) -> Option<String> {
     let text = text.trim_matches(['"', '\'', '`', '<', '>', ',']).trim_end_matches('/');
     if !text.contains([':', '.']) && text != "localhost" {
         return None;

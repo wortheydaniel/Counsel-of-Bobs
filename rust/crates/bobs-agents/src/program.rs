@@ -70,13 +70,27 @@ pub fn end_leftovers(marks: &[String]) {
 
 /// Run `command` in `folder` with `input`, and give every line of JSON it prints to `line`.
 pub fn run(
-    mut command: Command,
+    command: Command,
     folder: &Path,
     mark: &str,
     input: &str,
     time: Duration,
     stop: &Stop,
     line: &mut dyn FnMut(&Value),
+) -> io::Result<Done> {
+    // Anything that isn't JSON is chatter.
+    run_lines(command, folder, mark, input, time, stop, &mut |data| drop(json::from_slice(data).map(|value| line(&value))))
+}
+
+/// The same with every line as it is.
+pub fn run_lines(
+    mut command: Command,
+    folder: &Path,
+    mark: &str,
+    input: &str,
+    time: Duration,
+    stop: &Stop,
+    line: &mut dyn FnMut(&[u8]),
 ) -> io::Result<Done> {
     for (name, _) in std::env::vars_os() {
         // The daemon may have been started from a shell that points these at another model or account.
@@ -106,11 +120,9 @@ pub fn run(
             let mut out = BufReader::new(out);
             let mut data = Vec::new();
             while out.by_ref().take(MAX_LINE).read_until(b'\n', &mut data).is_ok_and(|n| n > 0) {
-                // Anything that isn't JSON is chatter.
-                if json::from_slice(&data).is_ok_and(|value: Value| tell.send(value).is_err()) {
+                if tell.send(std::mem::take(&mut data)).is_err() {
                     return;
                 }
-                data.clear();
             }
         });
     }
@@ -124,8 +136,8 @@ pub fn run(
             break Finish::TimedOut;
         }
         match heard.recv_timeout(Duration::from_millis(50)) {
-            Ok(value) => {
-                line(&value);
+            Ok(data) => {
+                line(&data);
                 continue;
             }
             Err(RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(5)),

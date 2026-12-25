@@ -1,3 +1,4 @@
+use crate::discover::{PORTS, can_chat, discover};
 use crate::jobs::Part;
 use crate::place::{Active, Open, Place, Watching, mark};
 use crate::{Signal, jobs, plan, prompt, work};
@@ -5,14 +6,15 @@ use bobs_agents::{Turn, find};
 use bobs_memory::Memory;
 use bobs_models::OpenAiServer;
 use bobs_proto::{
-    Card, CardKind, CardState, EVERYONE, EndState, Event, Job, JobId, JobState, MemoryChange, MemoryEntry, Offered, Overview, Project,
-    Role, RunId, Running, Seat, Started, StepKind, Stop, What, json, valid_name,
+    Card, CardKind, CardState, EVERYONE, EndState, Event, Found, Job, JobId, JobState, MemoryChange, MemoryEntry, ModelOffer, Offered,
+    Overview, Project, Role, RunId, Running, Seat, Started, StepKind, Stop, What, json, printable, valid_name,
 };
 use bobs_skills::Library;
 use bobs_store::{Paths, make_dir, read_json, write_json};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::mem::discriminant;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -28,7 +30,7 @@ pub struct Home {
 }
 
 impl Home {
-    fn cards(&self) -> MutexGuard<'_, Vec<Card>> {
+    pub fn cards(&self) -> MutexGuard<'_, Vec<Card>> {
         self.cards.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -225,16 +227,7 @@ impl Board {
         if matches!(card.name.as_str(), EVERYONE | "you") {
             return Err(format!("a card can't be called {}", card.name));
         }
-        match &card.kind {
-            CardKind::ModelServer(server) => {
-                OpenAiServer::new(server).map_err(|e| e.to_string())?;
-                if server.max_tokens == 0 || server.max_tokens > server.context / 2 {
-                    return Err("max_tokens must be above 0 and at most half of the context".into());
-                }
-            }
-            CardKind::ClaudeCode(s) => drop(find("claude", s.program.as_deref())?),
-            CardKind::Codex(s) => drop(find("codex", s.program.as_deref())?),
-        }
+        check_kind(&card.kind)?;
         let mut state = self.state();
         if state.cards.iter().any(|c| c.name == card.name) {
             return Err(format!("there's already a card called {}", card.name));
@@ -243,6 +236,48 @@ impl Board {
         let mut cards = state.cards.clone();
         cards.push(card);
         self.set_cards(&mut state, cards)
+    }
+
+    /// Have a card run on something else of the same kind. What it's doing goes on as it began; its next turn is
+    /// with the new one.
+    pub fn change_card(&self, name: &str, kind: CardKind) -> Result<(), String> {
+        check_kind(&kind)?;
+        let mut state = self.state();
+        let mut cards = state.cards.clone();
+        let card = cards.iter_mut().find(|c| c.name == name).ok_or_else(|| format!("there's no card called {name}"))?;
+        // Another kind of agent couldn't go on with its chats.
+        if discriminant(&card.kind) != discriminant(&kind) {
+            return Err("only the model of a card can change; for another agent, add a card".into());
+        }
+        card.kind = kind;
+        self.set_cards(&mut state, cards)
+    }
+
+    /// Which models a card could have. For a model of your own: those of its server, then of others on this computer.
+    pub fn card_models(&self, name: &str) -> Result<Vec<ModelOffer>, String> {
+        let kind = self.state().card(name)?.kind.clone();
+        let mut offers = match &kind {
+            CardKind::ModelServer(server) => {
+                let own = Self::models(&server.url);
+                let mut offers: Vec<_> = own.iter().flatten().filter(|o| can_chat(&o.model)).map(|o| o.clone().at(&server.url)).collect();
+                for found in discover(&PORTS) {
+                    if let Found::Model { url, offered } = found
+                        && !server.is_at(&url)
+                    {
+                        offers.push(offered.at(&url));
+                    }
+                }
+                if offers.is_empty() {
+                    return Err(own.err().unwrap_or_else(|| "its server has no model loaded".into()));
+                }
+                offers
+            }
+            agent => bobs_agents::models(agent, &std::env::home_dir().unwrap_or("/".into()))?,
+        };
+        for offer in &mut offers {
+            (offer.name, offer.about) = (printable(&offer.name), printable(&offer.about));
+        }
+        Ok(offers)
     }
 
     pub fn remove_card(&self, name: &str) -> Result<(), String> {
@@ -643,6 +678,21 @@ pub fn start(
         return Err(format!("it couldn't start: {e}"));
     }
     Ok(Started { card: name, run, joined: false })
+}
+
+fn check_kind(kind: &CardKind) -> Result<(), String> {
+    match kind {
+        CardKind::ModelServer(server) => {
+            OpenAiServer::new(server).map_err(|e| e.to_string())?;
+            if server.max_tokens == 0 || server.max_tokens > server.context / 2 {
+                return Err("max_tokens must be above 0 and at most half of the context".into());
+            }
+        }
+        CardKind::ClaudeCode(s) => drop(find("claude", s.program.as_deref())?),
+        CardKind::Codex(s) => drop(find("codex", s.program.as_deref())?),
+        CardKind::Antigravity(s) => drop(find("agy", s.program.as_deref())?),
+    }
+    Ok(())
 }
 
 /// Agents can change everything in a project, so it must not hold our own files or your whole home folder.

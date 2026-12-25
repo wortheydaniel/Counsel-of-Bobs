@@ -17,6 +17,7 @@ pub fn discover(ports: &[u16]) -> Vec<Found> {
     let mut found = Vec::new();
     found.extend(find("claude", None).is_ok().then_some(Found::ClaudeCode));
     found.extend(find("codex", None).is_ok().then_some(Found::Codex));
+    found.extend(find("agy", None).is_ok().then_some(Found::Antigravity));
 
     let (tell, answers) = channel();
     for (at, port) in ports.iter().enumerate() {
@@ -34,12 +35,16 @@ pub fn discover(ports: &[u16]) -> Vec<Found> {
     }
     servers.sort_by_key(|(at, ..)| *at);
     for (_, url, models) in servers {
-        // Embedding models can't chat.
-        for (model, context) in models.into_iter().filter(|(m, _)| !m.to_lowercase().contains("embed")) {
+        for (model, context) in models.into_iter().filter(|(m, _)| can_chat(m)) {
             found.push(Found::Model { url: url.clone(), offered: Offered { model, context } });
         }
     }
     found
+}
+
+/// Embedding models can't.
+pub fn can_chat(model: &str) -> bool {
+    !model.to_lowercase().contains("embed")
 }
 
 #[cfg(test)]

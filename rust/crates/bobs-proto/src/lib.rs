@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 
 /// Goes up when a client and a daemon can no longer understand each other. `Status` with its `protocol`, `build` and
 /// `running`, and `Shutdown`, have to stay as they are, because that's how a new version replaces an old one.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 9;
 
 /// The chat with all cards of a project at once. No card can have this name.
 pub const EVERYONE: &str = "everyone";
@@ -166,6 +166,8 @@ pub enum CardKind {
     ClaudeCode(Subscription),
     /// Codex, on the owner's own plan. It works in its own sandbox.
     Codex(Subscription),
+    /// Google's Antigravity CLI, on the owner's own plan. It works in its own sandbox.
+    Antigravity(Subscription),
 }
 
 impl Card {
@@ -176,7 +178,31 @@ impl Card {
             CardKind::ModelServer(s) => s.model.clone(),
             CardKind::ClaudeCode(s) => with("Claude Code", s),
             CardKind::Codex(s) => with("Codex", s),
+            CardKind::Antigravity(s) => with("Antigravity", s),
         }
+    }
+}
+
+impl CardKind {
+    /// The same card on another model. Everything else that the owner set stays, as far as it fits.
+    pub fn with_model(&self, offer: &ModelOffer) -> Result<Self, String> {
+        let own = |s: &Subscription| Subscription { model: offer.model.clone(), program: s.program.clone() };
+        Ok(match self {
+            CardKind::ClaudeCode(s) => CardKind::ClaudeCode(own(s)),
+            CardKind::Codex(s) => CardKind::Codex(own(s)),
+            CardKind::Antigravity(s) => CardKind::Antigravity(own(s)),
+            CardKind::ModelServer(old) => {
+                let url = offer.url.as_deref().unwrap_or(&old.url);
+                let model = offer.model.clone().ok_or("say which model")?;
+                let mut new = ModelServer::choose(url, &[Offered { model, context: offer.context }], None, None)?;
+                if old.max_tokens != default_max_tokens().min(old.context / 4) {
+                    new.max_tokens = old.max_tokens.min(new.context / 2);
+                }
+                // Another model may not be able to look at images.
+                new.vision = old.vision && old.model == new.model && old.is_at(url);
+                CardKind::ModelServer(new)
+            }
+        })
     }
 }
 
@@ -205,6 +231,12 @@ pub struct ModelServer {
 }
 
 impl ModelServer {
+    /// Whether that's the address of this server.
+    pub fn is_at(&self, url: &str) -> bool {
+        let plain = |url: &str| url.trim_end_matches('/').replace("//localhost", "//127.0.0.1");
+        plain(&self.url) == plain(url)
+    }
+
     /// Settings for one of the models a server has. With only one, it doesn't need naming.
     pub fn choose(url: &str, models: &[Offered], model: Option<&str>, context: Option<u64>) -> Result<Self, String> {
         let names = || models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>().join(", ");
@@ -252,6 +284,15 @@ pub enum Request {
     },
     AddCard {
         card: Card,
+    },
+    /// Have a card run on something else of the same kind, such as another model. Its chats and roles stay.
+    ChangeCard {
+        card: String,
+        kind: CardKind,
+    },
+    /// Which models a card could have.
+    CardModels {
+        card: String,
     },
     RemoveCard {
         card: String,
@@ -394,6 +435,9 @@ pub enum Reply {
     Found {
         found: Vec<Found>,
     },
+    CardModels {
+        offers: Vec<ModelOffer>,
+    },
     Skill {
         skill: SkillInfo,
         files: Vec<SkillFile>,
@@ -424,12 +468,35 @@ pub enum Reply {
     Alive,
 }
 
+/// A model that a card could have.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelOffer {
+    /// What to ask for. None is a command-line agent's own default.
+    pub model: Option<String>,
+    /// What people call it.
+    pub name: String,
+    pub about: String,
+    /// The server that has it, and how much context it has there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+}
+
+impl Offered {
+    /// The same for a card that's there already.
+    pub fn at(self, url: &str) -> ModelOffer {
+        ModelOffer { name: self.model.clone(), model: Some(self.model), about: String::new(), url: Some(url.into()), context: self.context }
+    }
+}
+
 /// Something on this computer that a card could run on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum Found {
     ClaudeCode,
     Codex,
+    Antigravity,
     Model {
         url: String,
         #[serde(flatten)]

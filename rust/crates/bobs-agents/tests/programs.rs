@@ -1,7 +1,7 @@
-//! Claude Code and Codex, played by shell scripts that print what the real ones print.
+//! Claude Code, Codex and Antigravity, played by shell scripts that print what the real ones print.
 
-use bobs_agents::{Claude, Codex, End, Host, Turn};
-use bobs_proto::{EndState, Stop, Subscription, What};
+use bobs_agents::{Antigravity, Claude, Codex, End, Host, Turn, models};
+use bobs_proto::{CardKind, EndState, ModelOffer, Stop, Subscription, What};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -64,6 +64,10 @@ impl Fixture {
     fn codex(&self, changes: bool, session: Option<&str>) -> End {
         let turn = Turn { about: "You are codex.".into(), ask: "do it".into(), changes, ..Turn::default() };
         Codex { settings: &self.settings, project: &self.top, time: Duration::from_secs(20) }.run(&turn, session, self, &self.stop)
+    }
+
+    fn antigravity(&self, turn: &Turn, session: Option<&str>) -> End {
+        Antigravity { settings: &self.settings, project: &self.top, time: Duration::from_secs(20) }.run(turn, session, self, &self.stop)
     }
 
     fn file(&self, name: &str) -> String {
@@ -205,4 +209,149 @@ fn shared_skills_cannot_be_edited_and_new_ones_have_a_place() {
         let place = r#"sandbox_workspace_write.writable_roots=["/data/a \"b\""]"#;
         assert_eq!(f.file("args").contains(place), changes);
     }
+}
+
+/// What `agy` 1.6 prints.
+const AGY: &str = r#"cat <<'X'
+{"event":"init","conversation_id":"c-1","init":{"tools":[],"permission_mode":"proceed-in-sandbox"}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Look"}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"ing.\n","duration_seconds":1.5,"usage":{"input_tokens":2,"output_tokens":7,"cache_read_tokens":100}}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"cat a.txt"}}}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{"output":"Command exited with code 1.\n\nHints.\n\nCommand output:\nhello\r\n"}}}
+{"event":"step_update","step_update":{"conversation_id":"helper","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"secret helper"}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":3,"state":"ACTIVE","step_type":"tool","tool_name":"write_file","tool_info":{"parameters":{"Path":"/b.txt"}}}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":3,"state":"ERROR","step_type":"tool","tool_name":"write_file","tool_info":{"error":{"message":"no"}}}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":4,"state":"ACTIVE","step_type":"agent_response","text_delta":"All good."}}
+{"event":"result","result":{"conversation_id":"c-1","status":"SUCCESS","response":"All good.\n"}}
+X"#;
+
+fn work() -> Turn {
+    Turn { about: "You are agy.".into(), ask: "do \"it\"".into(), changes: true, ..Turn::default() }
+}
+
+#[test]
+fn antigravitys_report_becomes_events() {
+    let mut f = Fixture::new(AGY);
+    f.settings.model = Some("gemini-x".into());
+    assert_eq!(f.antigravity(&work(), Some("c-0")), End { state: EndState::Done, text: "All good.".into() });
+    let tool = |call: &str, name: &str, detail: &str| What::ToolStarted { call: call.into(), name: name.into(), detail: detail.into() };
+    let want = [
+        What::Text { text: "Look".into() },
+        What::Text { text: "ing.".into() },
+        What::Usage { prompt: 102, completion: 7, millis: 1500 },
+        tool("2", "shell", "cat a.txt"),
+        What::ToolOutput { call: "2".into(), text: "hello\n".into() },
+        What::ToolEnded { call: "2".into(), ok: false },
+        tool("3", "write file", "/b.txt"),
+        What::ToolOutput { call: "3".into(), text: "no".into() },
+        What::ToolEnded { call: "3".into(), ok: false },
+        What::Text { text: "\n\nAll good.".into() },
+    ];
+    assert_eq!(*f.events.lock().unwrap(), want);
+    assert_eq!(f.session.lock().unwrap().as_deref(), Some("c-1"));
+    assert!(f.args("--conversation c-0") && f.args("--model gemini-x") && f.args("--sandbox"));
+    // It reads one line for each message, so a line break in one must not end it.
+    let input = f.file("input");
+    assert!(input.starts_with(r#"{"event":"user""#) && input.lines().count() == 1 && input.contains(r#"do \"it\""#), "{input}");
+}
+
+#[test]
+fn antigravity_gets_limits_that_fit_the_turn() {
+    for changes in [true, false] {
+        let f = Fixture::new(AGY);
+        let folder = |name: &str| Some(PathBuf::from("/data").join(name));
+        f.antigravity(&Turn { changes, skills: folder("skills"), new_skills: folder("new"), ..work() }, None);
+        let args = f.file("args");
+        assert!(!args.contains("--conversation") && !args.contains("dangerously"));
+        let settings = args.lines().skip_while(|l| *l != "--settings").nth(1).unwrap();
+        let settings: bobs_proto::json::Value = bobs_proto::json::from_str(settings).unwrap();
+        assert_eq!((&settings["agentMode"], &settings["enableTerminalSandbox"]), (&"".into(), &true.into()));
+        let has = |list: &str, rule: &str| settings["permissions"][list].as_array().unwrap().iter().any(|r| r == rule);
+        let project = format!("write_file({})", f.top.canonicalize().unwrap().display());
+        assert_eq!((has("allow", &project), has("deny", &project)), (changes, !changes));
+        assert_eq!(has("allow", "write_file(/data/new)"), changes);
+        assert!(has("deny", "write_file(/data/skills)") && has("deny", "command(sudo)") && !has("allow", "write_file(/)"));
+        assert!(has("deny", &format!("read_file({}/.ssh)", std::env::home_dir().unwrap().display())));
+    }
+}
+
+const REFUSED: &str = r#"cat <<'X'
+{"event":"init","conversation_id":"c-1"}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"I'll try."}}
+{"event":"step_update","step_update":{"conversation_id":"c-1","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"write_file"}}
+{"event":"result","result":{"status":"SUCCESS","response":"I'll try.","denied_actions":[{"action":"write_file"}]}}
+X"#;
+
+#[test]
+fn antigravity_goes_on_after_something_it_may_not_do() {
+    let f = Fixture::new(&format!("if ! grep -q conversation args; then {REFUSED}\nexit; fi\n{AGY}"));
+    assert_eq!(f.antigravity(&work(), None).text, "All good.");
+    assert!(f.args("--conversation c-1") && f.file("input").contains("nobody can approve it"));
+    // It doesn't go on for ever.
+    let f = Fixture::new(&format!("echo x >> starts\n{REFUSED}"));
+    let end = f.antigravity(&work(), None);
+    assert!(end.state == EndState::Error && end.text.contains("write_file"), "{end:?}");
+    assert_eq!(f.file("starts").lines().count(), 6);
+}
+
+#[test]
+fn antigravitys_failures_say_why_and_a_lost_chat_starts_over() {
+    let failed = |why: &str| format!(r#"echo '{{"event":"result","result":{{"status":"ERROR","response":"","error":"{why}"}}}}'; exit 1"#);
+    let f = Fixture::new(&failed("quota reached"));
+    assert_eq!(f.antigravity(&work(), Some("c-0")), End { state: EndState::Error, text: "quota reached".into() });
+    let f = Fixture::new("echo 'please sign in' >&2; exit 1");
+    assert!(f.antigravity(&work(), None).text.contains("please sign in"));
+    let gone = failed(r#"conversation \"c-0\" not found"#);
+    let f = Fixture::new(&format!("if grep -q conversation args; then {gone}; fi\n{AGY}"));
+    assert_eq!(f.antigravity(&work(), Some("c-0")).text, "All good.");
+    assert!(f.events.lock().unwrap().iter().any(|w| matches!(w, What::Note { text } if text.contains("starts over"))));
+}
+
+#[test]
+fn stopping_antigravity_ends_commands_outside_its_group() {
+    let begin = AGY.lines().skip(1).take(3).collect::<Vec<_>>().join("\n");
+    let mut f =
+        Fixture::new(&format!("setsid sh -c 'while sleep 0.05; do echo x >> tick; done' &\nsleep 0.3\ncat <<'X'\n{begin}\nX\nwait"));
+    f.stop_at = Some("Look");
+    let mark = format!("{}#1", f.top.display());
+    assert_eq!(f.antigravity(&Turn { mark, ..work() }, None).state, EndState::Stopped);
+    let size = || fs::metadata(f.top.join("tick")).map_or(0, |m| m.len());
+    let before = size();
+    assert!(before > 0, "it never began");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(size(), before, "something is still running");
+}
+
+#[test]
+fn agents_say_which_models_they_have() {
+    let offer = |model: Option<&str>, name: &str, about: &str| ModelOffer {
+        model: model.map(Into::into),
+        name: name.into(),
+        about: about.into(),
+        ..ModelOffer::default()
+    };
+    let ask = |script: &str, kind: fn(Subscription) -> CardKind| {
+        let f = Fixture::new(script);
+        let found = models(&kind(f.settings.clone()), &f.top);
+        (found, f.file("args").replace('\n', " "), f.file("input"))
+    };
+    let (found, _, input) = ask(
+        r#"echo '{"type":"control_response","response":{"response":{"models":[{"value":"default","displayName":"Default","description":"Opus"},{"value":"haiku","displayName":"Haiku 5.5","description":"Fast"}]}}}'"#,
+        CardKind::ClaudeCode,
+    );
+    assert_eq!(found.unwrap(), [offer(None, "Default", "Opus"), offer(Some("haiku"), "Haiku 5.5", "Fast")]);
+    assert!(input.contains("initialize") && !input.contains("\"user\""), "asking must not start a turn");
+    let (found, args, _) = ask(
+        r#"echo '{"models":[{"slug":"gpt-a","display_name":"GPT A","description":"Big","visibility":"list"},{"slug":"x","visibility":"hide"}]}'"#,
+        CardKind::Codex,
+    );
+    assert_eq!(found.unwrap()[1..], [offer(Some("gpt-a"), "GPT A", "Big")]);
+    assert_eq!(args, "debug models ");
+    let (found, args, _) = ask(r"printf 'Fetching...\ngem-high\tGem (High)\ngem-low\tGem (Low)\n'", CardKind::Antigravity);
+    let found = found.unwrap();
+    assert!(found[0].model.is_none() && args == "models ");
+    assert_eq!(found[1..], [offer(Some("gem-high"), "Gem (High)", ""), offer(Some("gem-low"), "Gem (Low)", "")]);
+    let (found, ..) = ask("echo 'please sign in' >&2; exit 1", CardKind::Antigravity);
+    assert!(found.unwrap_err().contains("please sign in"));
 }

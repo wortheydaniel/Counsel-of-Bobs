@@ -32,6 +32,7 @@ Your whole home folder can't be a project, nor can a folder that overlaps with a
 | c | clear the chat. The agent forgets it; a copy stays in the history file |
 | a | add cards, or switch them on and off for this project |
 | e | roles and priority |
+| w | swap the card's [model](#swapping-the-model) |
 | j | [jobs](#jobs) |
 | m | what the agents know about this project: its [memory](#memory) |
 | s | [skills](#skills), and which are on in this project |
@@ -54,7 +55,7 @@ The **SYSTEM** line at the top shows how busy the computer is:
 
 Cards are shared by all projects. A new one is switched on everywhere until you switch it off.
 
-When you start a project or press `a`, bobs looks for `claude`, `codex`, and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
+When you start a project or press `a`, bobs looks for `claude`, `codex`, `agy` (Antigravity), and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
 
 If a server doesn't say how much context its model has, you're asked for it. Use the number of tokens the server loaded the model with.
 
@@ -64,9 +65,21 @@ From the command line there are a few more settings:
 bobs card add http://127.0.0.1:1234/v1 gemma --model gemma-4 --context 32768 --vision
 bobs card add claude opus --model opus
 bobs card add codex --program ~/tools/codex
+bobs card add antigravity --model gemini-4-carbon-high
 ```
 
 `--vision` lets a model look at images in the project. `--max-tokens` is the longest single answer.
+
+### Swapping the model
+
+Press `w` on a card for the models it can have, and Enter to swap. The agents are asked themselves, so the list is what your account and version offer now. For a model of your own it shows what its server has, and other servers on this computer. The last row is for a model that isn't listed, or a server on another computer.
+
+- A swap counts **in all projects**. To have two models side by side, add a second card.
+- Chats, roles and priority stay. A card that's working finishes its turn with the old model and reads your next message with the new one.
+- **Default** is what the agent itself is set to.
+- A new model of your own starts without `--vision`, because not every model can look at images.
+
+From the command line, `bobs model claude` lists them and `bobs model claude haiku` swaps.
 
 ## Roles and priority
 
@@ -79,7 +92,7 @@ Press `e` on a card. Space ticks a role, Left/Right or digits set the priority, 
 | researcher | finds things out | no |
 | reviewer | checks work | no |
 
-Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, Claude Code and Codex at 50.
+Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, Claude Code, Codex and Antigravity at 50.
 
 If you take the lead role off a card without giving it to another, nobody does the work you ask for in Everyone until you choose a new lead (`l`).
 
@@ -100,7 +113,7 @@ Helpers do the work in their own chats, so they remember what you discussed ther
 
 - **A card's own chat:** it does what you ask, whatever its role.
 - **Everyone:** all cards answer at once. Those that aren't the lead can only look, and stay quiet if they have nothing to add. Cards also get what was said there as background the next time you write to them.
-- **While a card works,** you can write to it. Your own models read it at their next step, Claude Code and Codex when they finish what they're doing.
+- **While a card works,** you can write to it. Your own models read it at their next step, Claude Code, Codex and Antigravity when they finish what they're doing.
 - **If another agent is working in the project,** the card can only look, and the chat says so.
 - **[NEEDS YOU]** means a card can't go on without an answer. Write it in that chat.
 
@@ -177,7 +190,7 @@ bobs project add ~/code/shop --skills coding,code-review
 
 ## About you
 
-`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code and Codex get it too, so it also goes to Anthropic and OpenAI.
+`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code, Codex and Antigravity get it too, so it also goes to Anthropic, OpenAI and Google.
 
 ## Starting by itself
 
@@ -253,7 +266,8 @@ In your projects, only the memory is stored, and in this repo only the shared sk
 | `bobs: command not found` | use `./target/release/bobs` in the `rust` folder, or run `./install.sh` there: see the [install steps](../README.md#install) |
 | A model server isn't found | is it running, on one of the ports above, over `http://` and without a key? Otherwise type its address |
 | "claude isn't installed", but it is | add it with `--program` and the full path |
-| Claude Code or Codex fails | run `claude` or `codex` by itself once and sign in |
+| Claude Code, Codex or Antigravity fails | run `claude`, `codex` or `agy` by itself once and sign in |
+| Antigravity "wasn't allowed to do something" | it wanted to go outside its sandbox or the project. It goes on without that, and says in its answer what it couldn't do |
 | "The sandbox can't start" | `bobs doctor` says why. On Ubuntu, see the [install steps](../README.md#install) |
 | Agents fail in a project that's been moved or deleted | `bobs doctor` finds it. Take it off the list with `r`, and add it again from its new place |
 | An older version is still working | wait until it's done, or `bobs shutdown` |

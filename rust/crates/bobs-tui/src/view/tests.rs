@@ -4,8 +4,8 @@ use crate::keys::Key;
 use crate::model::tests::{asked, ended, event, text, tool};
 use crate::system::Gpu;
 use bobs_proto::{
-    Card, CardState, EndState, Job, JobState, MemoryChange, MemoryEntry, MemoryKind, ModelServer, Offered, Overview, Project, Reply,
-    Request, Running, Seat, SkillFile, SkillInfo, SkillOffer, Step, StepKind, StepState, Subscription, What,
+    Card, CardState, EndState, Job, JobState, MemoryChange, MemoryEntry, MemoryKind, ModelOffer, ModelServer, Offered, Overview, Project,
+    Reply, Request, Running, Seat, SkillFile, SkillInfo, SkillOffer, Step, StepKind, StepState, Subscription, What,
 };
 
 const NOW: u64 = 1_798_130_030_000;
@@ -152,7 +152,7 @@ fn found(models: &[(&str, Option<u64>)]) -> Vec<Found> {
     let url = "http://127.0.0.1:8001/v1";
     let model =
         |(m, context): &(&str, Option<u64>)| Found::Model { url: url.into(), offered: Offered { model: (*m).into(), context: *context } };
-    [Found::ClaudeCode, Found::Codex].into_iter().chain(models.iter().map(model)).collect()
+    [Found::ClaudeCode, Found::Codex, Found::Antigravity].into_iter().chain(models.iter().map(model)).collect()
 }
 
 fn adds(todo: &[Do]) -> &Card {
@@ -171,7 +171,14 @@ fn a_new_project_offers_what_this_computer_has() {
     assert!(shown(&mut app).contains("Looking for agents"));
     app.on(Msg::Answer(Purpose::Found, Ok(Reply::Found { found: found(&[("qwen3.5-122b", Some(9000)), ("gemma-4", None)]) })));
     let text = shown(&mut app);
-    for want in ["▶ [ ] Claude Code", "[ ] Codex", "[ ] qwen3.5-122b", "http://127.0.0.1:8001/v1", "Type or paste a server's address"] {
+    for want in [
+        "▶ [ ] Claude Code",
+        "[ ] Codex",
+        "[ ] Antigravity",
+        "[ ] qwen3.5-122b",
+        "http://127.0.0.1:8001/v1",
+        "Type or paste a server's address",
+    ] {
         assert!(text.contains(want), "{want}:\n{text}");
     }
     app.on(Msg::Key(Key::Down));
@@ -655,4 +662,100 @@ fn the_memory_can_be_read_and_changed() {
     assert!(shown(&mut app).contains("[RETIRED: not any more]"));
     app.on(Msg::Key(Key::Down));
     assert_eq!(keys(&mut app, "r"), ask(Some(MemoryChange::Restore { name: "old".into() })));
+}
+
+fn offer(model: Option<&str>, name: &str) -> ModelOffer {
+    ModelOffer { model: model.map(Into::into), name: name.into(), ..ModelOffer::default() }
+}
+
+fn changes(todo: &[Do]) -> (&str, &CardKind, &str) {
+    let [Do::Ask(Request::ChangeCard { card, kind }, Purpose::Tell(done))] = todo else { panic!("{todo:?}") };
+    (card, kind, done)
+}
+
+#[test]
+fn w_swaps_a_cards_model() {
+    let mut app = open(120, 30, &[]);
+    keys(&mut app, "w");
+    assert!(app.swap.is_none(), "Everyone has no model");
+    app.on(Msg::Key(Key::Down));
+    let asks = keys(&mut app, "w");
+    let [Do::Ask(Request::CardModels { card }, purpose)] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!(card, "claude");
+    assert!(shown(&mut app).contains("Asking which models"));
+    // An answer about another card isn't for this list.
+    app.on(Msg::Answer(Purpose::Offers("codex".into()), Ok(Reply::CardModels { offers: vec![offer(Some("gpt"), "GPT")] })));
+    assert!(!shown(&mut app).contains("GPT"));
+    let offers = vec![offer(Some("opus"), "Opus 5.6"), offer(None, "Default"), offer(Some("haiku"), "Haiku 5.5")];
+    app.on(Msg::Answer(purpose.clone(), Ok(Reply::CardModels { offers: offers.clone() })));
+    let text = shown(&mut app);
+    for want in ["Which model should claude run on?  Now: Claude Code", "  [ ] Opus 5.6", "▶ [✓] Default", "Type a model's name"] {
+        assert!(text.contains(want), "{want}:\n{text}");
+    }
+    assert_eq!(keys(&mut app, "\n"), [], "it runs on that already");
+    assert!(app.swap.is_none());
+
+    // While it works, it says when the swap counts.
+    let mut busy = overview();
+    busy.projects[1].running =
+        vec![Running { project: "blog".into(), agent: "claude".into(), run: 1, changes: true, everyone: false, job: None }];
+    app.on(Msg::Overview(busy));
+    keys(&mut app, "w");
+    app.on(Msg::Answer(purpose.clone(), Ok(Reply::CardModels { offers: offers.clone() })));
+    let y = shown(&mut app).lines().position(|l| l.contains("Haiku")).unwrap();
+    let todo = app.on(Msg::Key(Key::Click(9, y)));
+    let (card, kind, done) = changes(&todo);
+    assert_eq!((card, kind), ("claude", &CardKind::ClaudeCode(Subscription { model: Some("haiku".into()), program: None })));
+    assert!(done.contains("claude now runs on haiku. It finishes"), "{done}");
+
+    // One that isn't listed can be typed, also when the list couldn't be had.
+    keys(&mut app, "w");
+    app.on(Msg::Answer(purpose.clone(), Err("not signed in".into())));
+    assert!(shown(&mut app).contains("not signed in"));
+    keys(&mut app, "\n");
+    assert!(shown(&mut app).contains("model's name ❯"));
+    let todo = keys(&mut app, "claude-new\n");
+    assert!(matches!(changes(&todo).1, CardKind::ClaudeCode(s) if s.model.as_deref() == Some("claude-new")));
+}
+
+#[test]
+fn a_model_server_card_can_move_to_another_server() {
+    let mut app = open(120, 30, &[]);
+    let (here, there) = ("http://localhost:1/v1", "http://127.0.0.1:2/v1");
+    let at = |model: &str, context, url: &str| Offered { model: model.into(), context }.at(url);
+    let offers = vec![at("qwen3.5-122b", Some(9000), here), at("gemma", Some(40_000), there), at("tiny", None, there)];
+    keys(&mut app, "3w");
+    let purpose = Purpose::Offers("qwen".into());
+    let show = |app: &mut App| {
+        keys(app, "w");
+        app.on(Msg::Answer(purpose.clone(), Ok(Reply::CardModels { offers: offers.clone() })));
+        shown(app)
+    };
+    keys(&mut app, "w");
+    let text = show(&mut app);
+    for want in ["▶ [✓] qwen3.5-122b", "[ ] gemma", "40000 tokens of context", "Type or paste a server's address"] {
+        assert!(text.contains(want), "{want}:\n{text}");
+    }
+    let todo = keys(&mut app, "j\n");
+    let CardKind::ModelServer(server) = changes(&todo).1 else { panic!() };
+    // 100 was the owner's own choice, so it stays.
+    assert_eq!((server.url.as_str(), server.context, server.max_tokens), (there, 40_000, 100));
+    // Without a context size, it asks for that.
+    show(&mut app);
+    assert_eq!(keys(&mut app, "jj\n"), []);
+    assert_eq!(keys(&mut app, "x\n"), []);
+    app.on(Msg::Key(Key::Ctrl('w')));
+    let todo = keys(&mut app, "32768\n");
+    assert!(matches!(changes(&todo).1, CardKind::ModelServer(s) if s.model == "tiny" && s.context == 32_768));
+    // Another server's address: what it has joins the list.
+    show(&mut app);
+    let asks = app.on(Msg::Key(Key::Paste("10.0.0.5:8001\n".into())));
+    assert_eq!(asks, []);
+    let asks = keys(&mut app, "\n");
+    let [Do::Ask(Request::Models { url }, purpose)] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!(url, "http://10.0.0.5:8001/v1");
+    let models = ["a", "b"].map(|m| Offered { model: m.into(), context: Some(8000) }).to_vec();
+    assert_eq!(app.on(Msg::Answer(purpose.clone(), Ok(Reply::Models { models }))), []);
+    let todo = keys(&mut app, "\n");
+    assert!(matches!(changes(&todo).1, CardKind::ModelServer(s) if s.model == "a" && s.url == *url));
 }
