@@ -3,7 +3,7 @@
 use bobs_proto::Stop;
 use bobs_sandbox::{Closed, Limits, Outcome, Rules, Sandbox, selftest};
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -139,23 +139,72 @@ fn a_new_repo_is_reported() {
     assert_eq!(sandbox.new_git_folders().unwrap(), [temp.0.canonicalize().unwrap().join("project/x/.git")]);
 }
 
+const CLOSED: [&str; 5] = [".bobs", ".agents", ".agent", "_agents", "_agent"];
+
 #[test]
-fn folders_that_agents_run_things_from_are_there_until_the_last_run_ends() {
+fn folders_that_reach_other_agents_are_there_until_the_last_run_ends() {
     let temp = Temp::new();
     let project = temp.0.join("project");
     fs::create_dir_all(project.join("_agent")).unwrap();
-    let there = || [".agents", ".agent", "_agents", "_agent"].map(|name| project.join(name).is_dir());
+    let there = || CLOSED.map(|name| project.join(name).is_dir());
     let (first, second) = (Closed::new(&project).unwrap(), Closed::new(&project).unwrap());
-    assert_eq!((there(), first.folders().len()), ([true; 4], 4));
+    assert_eq!((there(), first.folders().len()), ([true; 5], 5));
     drop(first);
-    assert_eq!(there(), [true; 4], "the second one still needs them");
+    assert_eq!(there(), [true; 5], "the second one still needs them");
     fs::write(project.join(".agent/mine"), "").unwrap();
     drop(second);
-    assert_eq!(there(), [false, true, false, true], "the owner's stay, and only those");
+    assert_eq!(there(), [false, false, true, false, true], "the owner's stay, and only those");
 
-    symlink("elsewhere", project.join(".agents")).unwrap();
-    assert!(Closed::new(&project).unwrap_err().to_string().contains(".agents is a link"));
-    assert_eq!(there(), [false, true, false, true]);
+    // One that a bobs made before it was killed goes away the next time.
+    fs::DirBuilder::new().mode(0o1755).create(project.join(".agents")).unwrap();
+    drop(Closed::new(&project).unwrap());
+    assert_eq!(there(), [false, false, true, false, true]);
+}
+
+#[test]
+fn a_link_in_the_place_of_such_a_folder_is_refused() {
+    for name in CLOSED {
+        let temp = Temp::new();
+        let project = temp.0.join("project");
+        symlink("elsewhere", project.join(name)).unwrap();
+        let why = Closed::new(&project).unwrap_err().to_string();
+        assert!(why.contains(&format!("{name} is a link")), "{why}");
+        assert_eq!(fs::read_dir(&project).unwrap().count(), 1, "something was left behind for {name}");
+        assert!(Sandbox::new(&project, &temp.0.join("private"), Rules { frozen: true, ..Rules::default() }).is_ok(), "it can't even look");
+    }
+}
+
+#[test]
+fn nothing_can_be_put_where_other_agents_get_it_from() {
+    let temp = Temp::new();
+    let project = temp.0.join("project");
+    fs::write(project.join(".agent"), "the owner's").unwrap();
+    let (first, sandbox) = (temp.sandbox(), Sandbox::new(&project, &temp.0.join("second"), Rules::default()).unwrap());
+    drop(first);
+    for name in CLOSED {
+        for script in ["mkdir -p X/memory && echo x > X/memory/x.md", "echo x > X/hooks.json", "rm -r X && mkdir X", "mv X moved"] {
+            assert!(!sh(&sandbox, &script.replace('X', name), LIMITS).ok(), "{script} works for {name}");
+        }
+    }
+    drop(sandbox);
+    let left: Vec<_> = fs::read_dir(&project).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, [".agent"]);
+}
+
+#[test]
+fn a_project_that_an_agent_could_open_up_is_refused() {
+    let temp = Temp::new();
+    let project = temp.0.join("project");
+    let allow = |mode| fs::set_permissions(&project, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o555); // it belongs to whoever runs the agent, so a command could change that back
+    let sandbox = Sandbox::new(&project, &temp.0.join("private"), Rules::default());
+    allow(0o755);
+    // For root, no folder is read-only.
+    if let Err(why) = sandbox {
+        assert!(why.to_string().contains("read-only"), "{why}");
+    } else {
+        assert!(fs::metadata("/proc/self").unwrap().uid() == 0);
+    }
 }
 
 #[test]

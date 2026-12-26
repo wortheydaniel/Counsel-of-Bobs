@@ -15,7 +15,7 @@ mod files;
 mod run;
 mod selftest;
 
-pub use closed::Closed;
+pub use closed::{CLOSED, Closed};
 pub use files::git_folders;
 pub use run::{Limits, Outcome};
 pub use selftest::{Check, selftest};
@@ -101,10 +101,12 @@ impl Sandbox {
     pub fn describe(&self) -> String {
         format!(
             "Your commands run in a sandbox. The project is in {}{}, and commands start there. /tmp is private to you. \
-             Only what you write in the project reaches your owner; anything written elsewhere stays in the sandbox. {}",
+             Only what you write in the project reaches your owner; anything written elsewhere stays in the sandbox. {}{}{}",
             self.project.display(),
             if self.rules.frozen { " (read-only)" } else { "" },
-            if self.rules.network { "The internet works." } else { "There is no internet here." }
+            if self.rules.network { "The internet works." } else { "There is no internet here." },
+            if self.rules.frozen { "" } else { "\n" },
+            if self.rules.frozen { "" } else { CLOSED },
         )
     }
 
@@ -149,7 +151,7 @@ impl Sandbox {
         Ok(a.0)
     }
 
-    /// Git hooks, git settings, the project's memory and what Antigravity runs by itself can't be changed by a command.
+    /// Git hooks, git settings, and what reaches other agents can't be changed by a command.
     ///
     /// Making those read-only isn't enough: the folder around them could be renamed and a new one put in its place.
     /// A folder that is a mount of its own can't be renamed, so every folder on the way there becomes one.
@@ -174,10 +176,6 @@ impl Sandbox {
             if config.is_file() {
                 a.mount("--ro-bind", &config, &config);
             }
-        }
-        let ours = self.project.join(".bobs");
-        if ours.is_dir() && !ours.is_symlink() {
-            a.mount("--ro-bind", &ours, &ours);
         }
         for folder in self.closed.iter().flat_map(Closed::folders) {
             a.mount("--ro-bind-try", folder, folder);
