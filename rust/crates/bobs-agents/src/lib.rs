@@ -24,7 +24,7 @@ use bobs_proto::{EndState, What};
 use std::path::PathBuf;
 
 /// What an agent needs from whoever runs it.
-pub trait Host {
+pub trait Host: Sync {
     fn event(&self, what: What);
     /// Messages from the owner that arrived since the last call.
     fn messages(&self) -> Vec<String>;

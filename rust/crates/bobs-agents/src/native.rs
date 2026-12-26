@@ -11,6 +11,7 @@ use bobs_proto::json::Value;
 use bobs_proto::{EndState, Stop, What};
 use bobs_sandbox::Sandbox;
 use std::collections::HashMap;
+use std::thread;
 use std::time::{Duration, Instant};
 
 const NUDGE: &str =
@@ -218,55 +219,89 @@ impl NativeLoop<'_> {
         unreachable!("the limit on moves ends the loop")
     }
 
-    /// One answer. Asks again a few times when the server is busy or the answer broke off.
-    /// It's None if it was stopped on the way, because it only repeated itself or the time was up.
+    /// One answer. It's None if it was stopped on the way, because it only repeated itself or the time was up.
     fn ask(&self, messages: &[Message], tools: &Value, end: Instant, host: &dyn Host, stop: &Stop) -> Result<Option<Answer>, Error> {
         debug_assert_eq!(messages[0].role, Role::System);
         let ask = Ask { messages, tools, max_tokens: self.settings.max_tokens };
+        // Stops only this answer. The owner's stop does that too.
+        let enough = Stop::new();
+        let too = enough.clone();
+        let _link = stop.on_stop(move || too.stop());
+        let answer = thread::scope(|scope| {
+            let _done = StopWhenDone(&enough); // the clock too, or this would wait for it
+            scope.spawn(|| self.clock(end, host, &enough));
+            self.tries(&ask, host, &enough)
+        });
+        match answer {
+            Err(Error::Stopped) if !stop.is_stopped() => Ok(None),
+            answer => answer.map(Some),
+        }
+    }
+
+    /// Tells the owner when an answer takes long, and stops it when the time is up. It has a thread of its own, because a server
+    /// can be silent all that time.
+    fn clock(&self, end: Instant, host: &dyn Host, enough: &Stop) {
+        let left = |until: Instant| until.saturating_duration_since(Instant::now());
+        let long = Instant::now() + self.settings.long;
+        if long < end {
+            if enough.wait(left(long)) {
+                return;
+            }
+            let minutes = self.settings.long.as_secs() / 60;
+            let text = format!("It's been on this one answer for {minutes} minutes. Stop it if that looks wrong.");
+            host.event(What::Note { text });
+        }
+        if !enough.wait(left(end)) {
+            enough.stop();
+        }
+    }
+
+    /// Asks again a few times when the server is busy or the answer broke off.
+    fn tries(&self, ask: &Ask, host: &dyn Host, enough: &Stop) -> Result<Answer, Error> {
         let mut tries = 0;
         loop {
-            let start = Instant::now();
-            // Stops only this answer. The owner's stop does that too.
-            let enough = Stop::new();
-            let too = enough.clone();
-            let _link = stop.on_stop(move || too.stop());
-            let (mut watch, mut told) = (Watch::default(), false);
-            let answer = self.model.answer(&ask, &enough, &mut |piece| {
-                if Instant::now() >= end || self.settings.max_tokens.is_none() && watch.add(piece) {
-                    enough.stop();
-                }
-                if !told && start.elapsed() >= self.settings.long {
-                    told = true;
-                    let minutes = self.settings.long.as_secs() / 60;
-                    host.event(What::Note {
-                        text: format!("It's been on this one answer for {minutes} minutes. Stop it if that looks wrong."),
-                    });
+            let (start, mut watch) = (Instant::now(), Watch::default());
+            let answer = self.model.answer(ask, enough, &mut |piece| {
+                if enough.is_stopped() {
+                    return; // it was still on its way
                 }
                 match piece {
                     Piece::Text(text) => host.event(What::Text { text: text.into() }),
                     Piece::Thinking(text) => host.event(What::Thinking { text: text.into() }),
                     Piece::Call(_) => {} // shown once it's whole
                 }
+                if ask.max_tokens.is_none() && watch.add(piece) {
+                    enough.stop();
+                }
             });
             if enough.is_stopped() {
-                return if stop.is_stopped() { Err(Error::Stopped) } else { Ok(None) };
+                return Err(Error::Stopped);
             }
             tries += 1;
             match answer {
                 Ok(answer) => {
                     let millis = start.elapsed().as_millis() as u64;
                     host.event(What::Usage { prompt: answer.prompt_tokens, completion: answer.completion_tokens, millis });
-                    return Ok(Some(answer));
+                    return Ok(answer);
                 }
                 Err(e @ (Error::Busy(_) | Error::Off(_) | Error::CutOff(_))) if tries < 3 => {
                     host.event(What::Note { text: format!("{e}. Asking again.") });
-                    if stop.wait(self.settings.retry) {
+                    if enough.wait(self.settings.retry) {
                         return Err(Error::Stopped);
                     }
                 }
                 Err(e) => return Err(e),
             }
         }
+    }
+}
+
+/// Stops something at the end of a block, also when that ends with a panic.
+struct StopWhenDone<'a>(&'a Stop);
+
+impl Drop for StopWhenDone<'_> {
+    fn drop(&mut self) {
+        self.0.stop();
     }
 }
 

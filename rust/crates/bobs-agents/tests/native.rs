@@ -70,7 +70,7 @@ fn turn(ask: &str) -> Turn {
     Turn { about: "You are qwen.".into(), ask: ask.into(), changes: true, ..Turn::default() }
 }
 
-type OnEvent = Box<dyn Fn(&What, &Stop)>;
+type OnEvent = Box<dyn Fn(&What, &Stop) + Send + Sync>;
 
 struct Fixture {
     top: PathBuf,
@@ -347,6 +347,42 @@ fn the_time_limit_and_the_owner_reach_into_an_answer() {
     f.settings.max_tokens = Some(8_000);
     f.on_event = Box::new(|_, stop| stop.stop());
     assert_eq!(f.run_on(&Slow(forever()), "go").state, EndState::Stopped);
+}
+
+/// Says nothing for this long, as a server does that thinks without telling, or only keeps the line open.
+struct Silent(Duration, AtomicU32);
+
+impl Model for Silent {
+    fn answer(&self, _: &Ask, stop: &Stop, _: &mut dyn FnMut(Piece)) -> Reply {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        if stop.wait(self.0) { Err(Error::Stopped) } else { Err(Error::Off("silent".into())) }
+    }
+}
+
+#[test]
+fn time_passes_while_the_server_is_silent_too() {
+    let noted = |f: &Fixture| {
+        f.events.lock().unwrap().iter().filter(|w| matches!(w, What::Note { text } if text.contains("this one answer"))).count()
+    };
+    let mut f = Fixture::new(Vec::new());
+    (f.settings.long, f.settings.run_time) = (Duration::from_millis(50), Duration::from_millis(200));
+    let start = Instant::now();
+    let end = f.run_on(&Silent(Duration::from_secs(20), AtomicU32::new(0)), "go");
+    assert!(end.state == EndState::Error && end.text.contains("time limit"), "{end:?}");
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert_eq!(noted(&f), 1);
+    // Asking again is still the same answer: there's one note, and no new time.
+    let mut f = Fixture::new(Vec::new());
+    (f.settings.long, f.settings.run_time) = (Duration::from_millis(300), Duration::from_millis(500));
+    let slow = Silent(Duration::from_millis(200), AtomicU32::new(0));
+    let end = f.run_on(&slow, "go");
+    assert!(end.text.contains("time limit"), "{end:?}");
+    assert_eq!((noted(&f), slow.1.into_inner()), (1, 3));
+    // A run that's over in the meantime doesn't also say that you could stop it.
+    let mut f = Fixture::new(Vec::new());
+    (f.settings.long, f.settings.run_time) = (Duration::from_millis(50), Duration::from_millis(50));
+    f.run_on(&Silent(Duration::from_secs(20), AtomicU32::new(0)), "go");
+    assert_eq!(noted(&f), 0);
 }
 
 #[test]
