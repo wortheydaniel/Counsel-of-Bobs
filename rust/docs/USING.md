@@ -90,6 +90,7 @@ bobs card add http://127.0.0.1:1234/v1 gemma --model gemma-4 --context 32768 --v
 bobs card add claude opus --model opus
 bobs card add codex --program ~/tools/codex
 bobs card add antigravity --model gemini-4-carbon-high
+bobs card off gemma    # in this project; `on` switches it on again
 ```
 
 `--vision` lets a model look at images in the project. `--max-tokens` limits how long a single answer can get: see [below](#when-a-model-gets-stuck).

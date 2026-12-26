@@ -218,6 +218,19 @@ fn on_a_port() -> (Server, String) {
 }
 
 #[test]
+fn a_card_is_switched_off_in_one_project_and_on_again() {
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    add_bob(&f);
+    assert_eq!(f.ok(&["card", "off", "bob"]), "switched off in shop\n");
+    assert!(f.ok(&["roles"]).contains("bob  worker  priority 10  (off)"));
+    assert!(f.fails(&["send", "bob", "hi"]).contains("bob is switched off"));
+    assert_eq!(f.ok(&["card", "on", "bob", "--project", "shop"]), "switched on in shop\n");
+    assert!(f.ok(&["send", "bob", "hi"]).contains("ok"));
+    assert!(f.fails(&["card", "off", "nobody"]).contains("there's no card called nobody"));
+    assert!(f.fails(&["card", "off"]).contains("give one card"));
+}
+
+#[test]
 fn everyone_answers_at_once_and_only_the_lead_changes_things() {
     let f = Fixture::with(|about, last, to| {
         let lead = about.contains("You are qwen,");
