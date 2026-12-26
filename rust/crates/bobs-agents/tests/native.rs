@@ -318,6 +318,50 @@ fn a_model_that_repeats_itself_is_told_and_then_stopped() {
     }
 }
 
+#[test]
+fn an_empty_or_cut_off_answer_is_no_way_out_of_a_loop() {
+    struct Between(Reply, Stuck);
+    impl Model for Between {
+        fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+            let number = self.1.asked.lock().unwrap().len();
+            if number == 2 {
+                self.1.asked.lock().unwrap().push(Vec::new());
+                return self.0.as_ref().map(Answer::clone).map_err(|_| Error::Stopped);
+            }
+            self.1.answer(ask, stop, piece)
+        }
+    }
+    let run = |between: Reply| {
+        let model = Between(between, Stuck { says: |t| Piece::Thinking(t), times: 4, asked: Mutex::default() });
+        let end = Fixture::new(Vec::new()).run_on(&model, "go");
+        (end.state, model.1.asked.into_inner().unwrap().len())
+    };
+    let half = || Ok(Answer { text: "half".into(), cut: true, ..Answer::default() });
+    assert_eq!(run(say("")), (EndState::Error, 4));
+    assert_eq!(run(half()), (EndState::Error, 4));
+    // A whole one shows that it gets somewhere.
+    assert_eq!(run(shell("true")), (EndState::Done, 5));
+    assert_eq!(run(say("I'll do this:")), (EndState::Done, 5));
+}
+
+#[test]
+fn an_answer_that_got_far_too_long_isnt_asked_for_again() {
+    let f = Fixture::new(vec![Err(Error::TooLong)]);
+    let end = f.run("go");
+    assert!(end.state == EndState::Error && end.text.contains("too long"), "{end:?}");
+}
+
+#[test]
+fn a_card_with_a_limit_isnt_watched() {
+    let rows = "0,0,0,0,0,0\n".repeat(1_000);
+    let mut f = Fixture::new(vec![say(&rows)]);
+    f.settings.max_tokens = Some(8_000);
+    assert_eq!(f.run("go").state, EndState::Done);
+    let f = Fixture::new(vec![say(&rows), say("ok")]);
+    assert_eq!(f.run("go").text, "ok");
+    assert!(!f.saved.lock().unwrap().iter().any(|m| m.text().contains("0,0,0")), "what was stopped isn't kept");
+}
+
 /// The same, but it takes its time.
 struct Slow(Stuck);
 
@@ -460,17 +504,18 @@ fn a_message_during_the_last_answer_isnt_lost() {
 #[test]
 fn a_long_run_fits_the_context_and_repeats_are_pointed_out() {
     // One byte to a token is what long numbers can cost, three times what we'd guess.
-    for (token, context) in [(3, 14_000), (1, 40_000)] {
-        let mut replies: Vec<_> = (0..40).map(|_| shell("seq 1 3000")).collect();
+    // Without a limit, a quarter stays free for the answer, but no more than 32,000 tokens.
+    for (token, context, limit, room) in [(3, 14_000, Some(2_000), 2_000), (1, 40_000, None, 10_000), (1, 160_000, None, 32_000)] {
+        let mut replies: Vec<_> = (0..60).map(|_| shell("seq 1 3000")).collect();
         replies.push(say("ok"));
         let mut f = Fixture::new(replies);
         f.model.token = token;
         f.settings.context = context;
-        f.settings.max_tokens = Some(2_000);
+        f.settings.max_tokens = limit;
         assert_eq!(f.run("the task").state, EndState::Done);
         let asked = f.model.asked.lock().unwrap();
         let most = asked.iter().map(|m| f.model.tokens(m)).max().unwrap() as u64;
-        assert!(most <= context - 2_000, "{most} tokens in {context}");
+        assert!(most <= context - room, "{most} tokens in {context}");
         assert!(most > context / 3, "it threw away far too much: {most} in {context}");
         assert!(asked.iter().all(|m| m.iter().any(|m| m.text() == "the task")), "it must never forget what it's doing");
         assert!(asked.iter().flatten().any(|m| m.text().contains("exactly this 4 times")));

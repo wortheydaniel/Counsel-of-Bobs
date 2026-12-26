@@ -149,7 +149,6 @@ impl NativeLoop<'_> {
                 }
                 Err(e) => return End::new(EndState::Error, e.to_string()),
             };
-            loops = 0;
             gauge.learn(guess, (answer.prompt_tokens as usize).saturating_sub(tools_size));
             history::drop_images(talk);
             let text = visible(&answer.text);
@@ -171,7 +170,7 @@ impl NativeLoop<'_> {
                     talk.push(Message::user(TOO_LONG));
                     continue;
                 }
-                cut = 0;
+                (cut, loops) = (0, 0);
                 let end = End::answer(text.as_str());
                 if end.state == EndState::Blocked {
                     return end;
@@ -206,7 +205,7 @@ impl NativeLoop<'_> {
                 talk.push(Message::tool(&call.id, done.text));
                 images.extend(done.image);
             }
-            cut = if answer.cut { cut + 1 } else { 0 };
+            (cut, loops) = if answer.cut { (cut + 1, loops) } else { (0, 0) };
             if cut > CUTS {
                 return End::new(EndState::Error, KEEPS_CUTTING);
             }
