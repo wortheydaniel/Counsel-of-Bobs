@@ -7,18 +7,21 @@
 There are two ways to start, and `g` in the list of projects switches between them, or `bobs mode guided` and `bobs mode bare`. Both make the same kind of project, and everything under this heading can also be done by hand.
 
 - **Bare** is how bobs comes: a list of projects. You choose the folder, the agents, their roles and the skills yourself.
-- **Guided:** next to the list, you tell an agent what you want to work on. It chooses all of that, and the lead gets started.
+- **Guided:** next to the list, you tell an agent what you want to work on. It suggests all of that, bobs sets it up, and the lead gets started.
 
 ```
 You: I want a small website for my garden. The texts are in ~/Documents/garden.
 ```
 
-When it's set up, the project opens by itself. You can also have something changed that's there already, such as "leave codex out of shop" or "let qwen lead the blog", or have an agent added that this computer has.
+When it's set up, the project opens by itself, unless you're typing. You can also have something changed that's there already, such as "leave codex out of shop" or "let qwen lead the blog", or have an agent added that this computer has.
 
-- **Who it is:** the first card you added. If its model server is off, another card does it. Without any card, you pick one first.
-- **What it does:** it only says what it wants set up. bobs checks that and does it, and the chat says what came of it. It can't approve skills, remove anything or open files.
+- **Who it is:** the card that leads new projects, which is the first one you added. If its model server is off, another card does it. Without any card, you pick one first.
+- **What it does:** it suggests, bobs checks that and does it, and the chat says what came of it. The guide can't say yes for you, approve skills, remove anything, change files or choose a card's model. For that, there's `w` on the card.
+- **What it can look at:** Claude Code and models on a server or at OpenRouter get no tools here, so nothing but what's in the chat. Codex and Antigravity always have some, so they could look at files, but not change any.
 - **What it starts from:** what you don't mention is as in the project you used last.
-- **A folder that has files in it** needs your yes, because the agents there can change them. Type `yes`, or say what you'd like instead.
+- **When it needs your yes:** if a new project's folder has files in it, because the agents there can change them; if a card would be added; or if the team, the roles or the skills of a project that's there would change. bobs asks once, about all of it.
+- **If you answer anything but `yes`,** nothing is set up, and a later `yes` doesn't start it either. But it's kept as a draft until bobs is restarted, so you can just say what should be different, such as "use qwen, not claude".
+- **What it costs:** the same as other messages to that card. With a card at OpenRouter, that's money each time.
 
 With nothing typed, the arrow keys go to the list. Esc shows the other keys, and `t` goes back to the guide. From the command line: `bobs guide "I want a small website for my garden"`.
 

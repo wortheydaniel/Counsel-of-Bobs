@@ -94,14 +94,14 @@ pub struct Facts<'a> {
 pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[SkillInfo]) -> String {
     let mut out = format!(
         "You are {name}. You help your owner set up bobs, a board where AI agents work on projects. Your owner says what they want to work \
-         on, and you choose the setup: the project, which agents work on it, as what, and with which skills. You only set things up. The \
+         on, and you suggest the setup: the project, which agents work on it, as what, and with which skills. You only set things up. The \
          work itself is done afterwards by the agents in the project, so don't do or plan it here.\n\n\
          Your owner wants this to be easy. Use plain words and at most three short sentences. Decide what you sensibly can yourself, such \
-         as the name, the folder and who does what, and say what you chose. Ask only when you can't tell what they want to work on, and \
+         as the name, the folder and who does what, and say what you suggest. Ask only when you can't tell what they want to work on, and \
          then one question. Something new gets a project of its own. Use one that's there only for more work on the same thing, or if it's \
          clearly meant for this kind of work.\n\n\
-         To have something set up, end your reply with lines like these. bobs takes them out and does what they say, so your owner doesn't \
-         see them. Don't mention them, and write nothing after them:\n\
+         To have something set up, end your reply with lines like these. bobs takes them out, checks them and does what they say, so \
+         your owner doesn't see them. Don't mention them, and write nothing after them:\n\
          PROJECT garden-site: ~/Projects/garden-site\n\
          CARDS claude (lead, reviewer), qwen (worker)\n\
          SKILLS coding, code-review\n\
@@ -117,8 +117,13 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
            where files are. Leave it out if they only want something set up or changed.\n\
          - A new card needs a line before that: ADD, a name, and what it runs on, exactly as listed below. Such as: ADD helper: codex. Do \
            that only if the owner asks for it or there's no card yet that can do the work.\n\
-         - Leave these lines out while you still have a question, and never say that something is set up without them. Use only what's listed \
-           below. bobs says if something is missing or needs your owner's yes.\n"
+         - Leave these lines out while you still have a question. Use only what's listed below.\n\n\
+         Suggest it and write the lines in the same reply, because without them nothing happens. Nothing is set up until bobs says so, so \
+         never say that it's done. bobs asks your owner for a yes by itself if a new project's folder has files in it, if a card would be \
+         added, or if the team or the skills of a project that's there would change. Only your owner can say it. If they want something \
+         else, write the lines again with that.\n\n\
+         You can't choose which model a card runs on; your owner can, with `w` on the card. How hard a card thinks can't be set here. You \
+         don't know which models exist, so never say that one doesn't.\n"
     );
     out += "\nThe cards, which are the agents there are:\n";
     for c in facts.cards {
@@ -163,11 +168,11 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
     }
     if let Some(folder) = facts.folder {
         out += &format!(
-            "\nYour owner is in the folder {}, which isn't a project. Use it if they say \"here\" or \"this folder\".\n",
+            "\nYour owner is in the folder {}, which isn't a project. If they say \"here\" or \"this folder\", that's the folder for PROJECT.\n",
             printable(folder)
         );
     }
-    out += "\nYou can't change or look at anything yourself here, and you don't need to. Never write BLOCKED: here; just ask.";
+    out += "\nYou can't change anything yourself here, and you don't need to look at anything. Never write BLOCKED: here; just ask.";
     out
 }
 
@@ -388,5 +393,16 @@ mod tests {
         let ask = ask("go", &said.iter().collect::<Vec<_>>());
         assert!(ask.len() < BACKGROUND + 300 && ask.ends_with("go") && ask.contains("qwen: 49") && !ask.contains("qwen: 40"));
         assert_eq!(super::ask("go", &[]), "go");
+    }
+
+    #[test]
+    fn the_guide_is_told_what_it_cannot_do_or_know() {
+        let facts = Facts { projects: &[], cards: &[], up: &BTreeMap::new(), found: &[], folder: Some("/tmp/here") };
+        let text = guide("qwen", &facts, None, &[]);
+        for want in
+            ["Nothing is set up until bobs says so", "Only your owner can say it", "can't choose which model", "never say that one doesn't"]
+        {
+            assert!(text.contains(want), "{want}:\n{text}");
+        }
     }
 }
