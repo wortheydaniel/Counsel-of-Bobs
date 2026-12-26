@@ -53,6 +53,8 @@ pub enum Error {
     Quota(String),
     /// The answer broke off. What came before must not be taken for a whole answer.
     CutOff(String),
+    /// It went on for longer than anyone could want.
+    TooLong,
     Refused(String),
 }
 
@@ -64,6 +66,7 @@ impl fmt::Display for Error {
             Error::Busy(why) => write!(f, "the model is busy: {why}"),
             Error::Quota(why) => write!(f, "out of usage: {why}"),
             Error::CutOff(why) => write!(f, "the answer was cut off: {why}"),
+            Error::TooLong => write!(f, "the answer got far too long"),
             Error::Refused(why) => write!(f, "the model server refused: {why}"),
         }
     }
