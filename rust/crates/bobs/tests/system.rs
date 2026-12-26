@@ -704,7 +704,10 @@ cat > "$0.input"
 cat "$3" > "$0.key"
 printf 'HTTP/2 200 \r\n\r\n'
 case "$*" in
-  */endpoints*) echo '{"data":{"endpoints":[{"tag":"acme","context_length":64000,"supported_parameters":["tools"]}]}}' ;;
+  */endpoints/zdr*) echo '{"data":[{"model_id":"acme/llama-9b","tag":"acme","context_length":64000,"supported_parameters":["tools"]},
+     {"model_id":"acme/tiny","tag":"acme","context_length":16000,"supported_parameters":["tools"]}]}' ;;
+  */endpoints*) echo '{"data":{}}' ;;
+  */v1/models*) echo '{"data":[{"id":"acme/llama-9b","name":"Llama"},{"id":"acme/tiny","name":"Tiny"},{"id":"acme/keeps","name":"Keeps"}]}' ;;
   */key*) echo '{"data":{"limit_remaining":4.5}}' ;;
   *) if grep -q '"role":"tool"' "$0.input"; then say='"content":"All done."'; why=stop
      else say='"tool_calls":[{"index":0,"function":{"name":"run_shell","arguments":"{\"command\":\"cat src/a; ls ~/../..; echo made > src/b\"}"}}]'; why=tool_calls; fi
@@ -741,6 +744,16 @@ fn a_model_at_openrouter_works_in_the_sandbox() {
     for file in ["config/cards.json", "data/projects/shop/events.jsonl", "data/projects/shop/conversations/llama.json"] {
         assert!(!fs::read_to_string(home.join(file)).unwrap().contains(&key), "{file} has the key in it");
     }
+
+    // Another model, with its own context. The chat goes on.
+    let list = f.ok(&["model", "llama"]);
+    assert!(list.contains("  acme/tiny  Tiny") && !list.contains("keeps"), "{list}");
+    assert!(f.fails(&["model", "llama", "acme/keeps"]).contains("without keeping what it's sent"));
+    assert!(f.ok(&["model", "llama", "acme/tiny"]).contains("llama now runs on OpenRouter, acme/tiny"));
+    assert!(f.ok(&["cards"]).contains("llama  OpenRouter, acme/tiny, 16000 tokens of context"));
+    assert!(f.ok(&["send", "llama", "go on"]).contains("All done."));
+    let asked = fs::read_to_string(f.top.join("curl.input")).unwrap();
+    assert!(asked.contains("acme/tiny") && asked.contains("do it") && !asked.contains("max_tokens"), "{asked}");
 
     f.ok(&["key", "openrouter", "--clear"]);
     assert!(f.fails(&["send", "llama", "again"]).contains("bobs key openrouter"));

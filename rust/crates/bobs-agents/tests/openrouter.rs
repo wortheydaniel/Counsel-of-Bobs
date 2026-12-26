@@ -3,7 +3,7 @@
 use bobs_agents::{OpenRouter, key_file};
 use bobs_models::{Answer, Ask, Error, Message, Model, Piece};
 use bobs_proto::json::{self, Value, json};
-use bobs_proto::{OpenRouter as Settings, Stop};
+use bobs_proto::{ModelOffer, OpenRouter as Settings, Stop};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -163,34 +163,78 @@ fn stopping_ends_curl_at_once() {
     }
 }
 
-/// Three providers: one is slow to fill in, one can't call tools.
-const MODEL: &str = r#"{"data":{"id":"acme/llama-9b","architecture":{"input_modalities":["text","image"]},"endpoints":[
-{"tag":"acme/us","context_length":200000,"max_completion_tokens":100000,"supported_parameters":["tools"]},
-{"tag":"acme/eu/fast","context_length":100000,"max_completion_tokens":4000,"supported_parameters":["tools","seed"]},
-{"tag":"other","context_length":9000,"max_completion_tokens":null,"supported_parameters":["seed"]}]}}"#;
+const MODEL: &str = r#"{"data":{"id":"acme/llama-9b","architecture":{"input_modalities":["text","image"]},"endpoints":[]}}"#;
+/// Who keeps nothing, for all models. One can't call tools. `keeper`, which also runs llama, isn't here.
+const KEEP_NOTHING: &str = r#"{"data":[
+{"model_id":"acme/llama-9b","tag":"acme/us","context_length":200000,"supported_parameters":["tools"]},
+{"model_id":"acme/llama-9b","tag":"acme/eu/fast","context_length":100000,"supported_parameters":["tools","seed"]},
+{"model_id":"acme/llama-9b","tag":"other","context_length":9000,"supported_parameters":["seed"]},
+{"model_id":"acme/tiny","tag":"acme/us","context_length":8000,"supported_parameters":["tools"]},
+{"model_id":"acme/old","tag":"acme/us","context_length":4000,"supported_parameters":[]}]}"#;
+const MODELS: &str = r#"{"data":[
+{"id":"acme/llama-9b","name":"Acme: Llama 9B","context_length":200000,"pricing":{"prompt":"0.0000003","completion":"0.0000012"}},
+{"id":"acme/old","name":"no tools","context_length":4000,"pricing":{}},
+{"id":"acme/keeps","name":"keeps it all","context_length":4000,"pricing":{}},
+{"id":"acme/tiny","context_length":8000}]}"#;
+
+/// OpenRouter's lists. Each question about them is added to `asked`.
+fn lists() -> Fixture {
+    let answer = |body| http("200", body);
+    Fixture::new(&format!(
+        "grep https: args >> asked\ncase \"$*\" in\n*/endpoints/zdr*)\n{}\n;;\n*/llama-9b/endpoints*)\n{}\n;;\n*/v1/models\\ *)\n{}\n;;\n*)\n{}\n;;\nesac",
+        answer(KEEP_NOTHING),
+        answer(MODEL),
+        answer(MODELS),
+        http("404", r#"{"error":{"message":"Not Found","code":404}}"#)
+    ))
+}
 
 #[test]
 fn what_the_owner_leaves_open_is_filled_in() {
-    let mut f = Fixture::new(&http("200", MODEL));
+    let mut f = lists();
     let complete = |f: &Fixture| f.with(|o| o.complete());
     let done = complete(&f).unwrap();
     // The provider without tools doesn't count. Without a limit from the owner, there's none.
     assert_eq!((done.context, done.max_tokens, done.vision), (100_000, None, true));
     f.settings.max_tokens = Some(80_000);
     assert_eq!(complete(&f).unwrap().max_tokens, Some(50_000), "a limit has to fit a context that the owner didn't know");
-    assert!(f.file("args").contains("https://openrouter.ai/api/v1/models/acme/llama-9b/endpoints"));
     f.settings.providers = vec!["acme/us".into()];
     assert_eq!(complete(&f).unwrap().context, 200_000);
     (f.settings.context, f.settings.max_tokens) = (50_000, Some(9_000));
     let done = complete(&f).unwrap();
     assert_eq!((done.context, done.max_tokens), (50_000, Some(9_000)));
-    for (provider, want) in [("ac", "none of the providers"), ("other", "can't call tools")] {
+}
+
+#[test]
+fn a_model_that_cant_get_the_work_is_refused_at_once() {
+    let mut f = lists();
+    let why = |f: &Fixture| f.with(|o| o.complete()).unwrap_err();
+    // The last one runs it, but keeps what it's sent.
+    for (provider, want) in [("ac", "none of the providers"), ("other", "can't call tools"), ("keeper", "none of the providers")] {
         f.settings.providers = vec![provider.into()];
-        let why = complete(&f).unwrap_err();
-        assert!(why.contains(want), "{provider}: {why}");
+        assert!(why(&f).contains(want), "{provider}: {}", why(&f));
     }
-    let f = Fixture::new(&http("404", r#"{"error":{"message":"Not Found","code":404}}"#));
-    assert_eq!(complete(&f).unwrap_err(), "OpenRouter has no model called acme/llama-9b");
+    f.settings = Settings { model: "acme/nope".into(), program: f.settings.program.clone(), ..Settings::default() };
+    assert_eq!(why(&f), "OpenRouter has no model called acme/nope");
+    let mut f = Fixture::new(&http("200", r#"{"data":[]}"#));
+    f.settings.model = "acme/keeps".into();
+    assert!(why(&f).contains("no provider runs acme/keeps without keeping"), "{}", why(&f));
+}
+
+#[test]
+fn only_models_that_can_get_the_work_are_offered() {
+    let f = lists();
+    let offers = f.with(|o| o.models()).unwrap();
+    let about = "200000 tokens of context, $0.30 in and $1.20 out for a million tokens";
+    let offer = |model: &str, name: &str, about: &str| ModelOffer {
+        model: Some(model.into()),
+        name: name.into(),
+        about: about.into(),
+        ..ModelOffer::default()
+    };
+    let want = [offer("acme/llama-9b", "Acme: Llama 9B", about), offer("acme/tiny", "acme/tiny", "8000 tokens of context")];
+    assert_eq!(offers, want);
+    assert_eq!(f.file("asked").lines().count(), 2, "it doesn't ask about each model");
 }
 
 #[test]

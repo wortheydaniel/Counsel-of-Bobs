@@ -272,6 +272,7 @@ impl Board {
                 }
                 offers
             }
+            CardKind::OpenRouter(s) => OpenRouter::new(s, &self.home.paths.openrouter_key())?.models()?,
             agent => bobs_agents::models(agent, &std::env::home_dir().unwrap_or("/".into()))?,
         };
         for offer in &mut offers {
