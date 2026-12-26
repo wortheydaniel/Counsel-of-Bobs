@@ -1352,22 +1352,25 @@ fn a_draft_whose_card_is_there_by_now_needs_no_card_line() {
 }
 
 #[test]
-fn a_card_on_a_model_that_says_no_context_is_the_owner_to_add() {
+fn the_owner_says_how_much_context_a_model_has_if_its_server_does_not() {
     let (_spare, url) = on_a_port();
     let f = guided(move |_, last| {
         if last.starts_with("a helper on that one") {
-            format!("PROJECT shop\nADD helper: {url} spare-nc")
-        } else if last.contains("bobs card add") {
-            "PROJECT shop\nCARDS qwen (lead), bob (worker)".into()
+            format!("ADD helper: {url} spare-nc CONTEXT")
+        } else if last.contains("ask your owner and write it last") {
+            "How many tokens of context did you load it with?".into()
         } else {
-            "I can't do that.".into()
+            format!("ADD helper: {url} spare-nc 9000")
         }
     });
-    // The guide's lines have no room to say how much context a model takes, so bobs says whose job it is.
     let shown = f.ok(&["guide", "a helper on that one"]);
-    assert!(shown.contains("In shop now: qwen (lead), bob (worker). Skills: none."), "{shown}");
-    assert!(!shown.contains("I can't do that."), "{shown}");
+    assert!(shown.contains("doesn't say how much context spare-nc has") && shown.contains("How many tokens"), "{shown}");
+    let shown = f.ok(&["guide", "9000"]);
+    assert!(shown.contains("The card helper would be added. It runs on spare-nc."), "{shown}");
     assert_eq!(f.ok(&["cards"]).lines().count(), 2);
+    f.ok(&["guide", "yes"]);
+    let cards = f.ok(&["cards"]);
+    assert!(cards.contains("helper  spare-nc at ") && cards.contains("9000 tokens of context"), "{cards}");
 }
 
 #[test]
