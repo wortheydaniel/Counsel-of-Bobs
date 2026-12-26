@@ -60,8 +60,21 @@ pub struct State {
     pub guide: Arc<Place>,
     pub guided: bool,
     /// What the guide wants to set up, while it waits for the owner's yes.
-    pub asked: Option<(SetUp, Vec<Found>)>,
+    pub asked: Option<Asked>,
+    /// What waited, if the owner said something else than yes. The guide is told about it, and what it leaves out when it
+    /// tries again comes from here.
+    pub draft: Option<SetUp>,
     pub closing: bool,
+}
+
+/// A setup that waits for the owner's yes, and what there was when bobs asked.
+pub struct Asked {
+    pub setup: SetUp,
+    /// What this computer has, as the guide was told.
+    pub found: Vec<Found>,
+    /// The project as it was, if it was there already.
+    pub was: Option<Project>,
+    pub question: String,
 }
 
 pub struct Sent {
@@ -123,7 +136,7 @@ impl Board {
                 jobs::drive(&home, place, &mut open, id);
             }
         }
-        let state = State { cards, up: BTreeMap::new(), projects, guide, guided, asked: None, closing: false };
+        let state = State { cards, up: BTreeMap::new(), projects, guide, guided, asked: None, draft: None, closing: false };
         let board = Board { home, state: Mutex::new(state), signal };
         if older {
             board.save_projects(&board.state(), None).map_err(io::Error::other)?;
@@ -548,7 +561,7 @@ impl Board {
 
     /// Start a chat over. The old messages stay in the project's event file.
     pub fn clear(&self, project: &str, card: &str) -> Result<(), String> {
-        let state = self.state();
+        let mut state = self.state();
         let place = state.chat(project)?;
         let everyone = card == EVERYONE;
         if !everyone {
@@ -566,6 +579,10 @@ impl Board {
             }
         }
         open.add(0, card, everyone, What::Cleared).map_err(|e| e.to_string())?;
+        if project == GUIDE {
+            // Nobody can see any more what a yes would be to.
+            (state.asked, state.draft) = (None, None);
+        }
         self.signal.raise();
         Ok(())
     }
@@ -639,7 +656,8 @@ pub fn start(
         if message.fresh {
             return Err(format!("{} is still working; stop it before starting over", card.name));
         }
-        active.inbox.push(format!("{}{named}", message.text));
+        let note = message.guide.as_ref().map_or("", |g| g.note.as_str());
+        active.inbox.push(format!("{}{named}{note}", message.text));
         let run = active.run;
         open.add(run, &card.name, everyone, asked).map_err(|e| e.to_string())?;
         return Ok(Started { card: card.name, run, joined: true });
@@ -666,7 +684,7 @@ pub fn start(
     let run = open.log.next_run();
     let (about, ask) = if let Some(guide) = &message.guide {
         // It isn't in a project, so there's nothing to know about one.
-        (guide.about.clone() + &prompt::owner(&home.paths), message.ask)
+        (guide.about.clone() + &prompt::owner(&home.paths), format!("{}{}", message.ask, guide.note))
     } else {
         (
             about + &prompt::owner(&home.paths) + &memory + &prompt::skills(&usable, &home.skills.approved(), new_skills.as_deref()),

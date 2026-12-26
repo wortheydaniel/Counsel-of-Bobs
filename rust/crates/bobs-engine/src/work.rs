@@ -72,7 +72,7 @@ impl Job {
                     rounds += 1;
                     if rounds <= CORRECTIONS {
                         self.turn.ask = format!(
-                            "(This is from bobs, not your owner.) That couldn't be set up: {why}. Correct it, and write all lines again."
+                            "(This is from bobs, not your owner.) That couldn't be set up: {why}. Correct it, and write all the setup lines again."
                         );
                         self.fresh = false;
                         continue;
