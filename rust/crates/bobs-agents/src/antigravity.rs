@@ -47,6 +47,8 @@ const SECRET: [&str; 14] = [
 pub struct Antigravity<'a> {
     pub settings: &'a Subscription,
     pub project: &'a Path,
+    /// The owner's key for a paid service. It has no reason to read that either.
+    pub key: &'a Path,
     pub time: Duration,
 }
 
@@ -137,6 +139,7 @@ impl Antigravity<'_> {
         let home = std::env::home_dir().unwrap_or_default();
         let secret = SECRET.iter().map(|s| home.join(s)).filter(|s: &PathBuf| !project.starts_with(s));
         deny.extend(secret.map(|s| format!("read_file({})", s.display())));
+        deny.push(format!("read_file({})", real(self.key).display()));
         deny.extend(turn.skills.as_deref().map(write));
         if turn.changes {
             allow.push(write(&project));

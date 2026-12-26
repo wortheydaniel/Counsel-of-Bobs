@@ -111,6 +111,7 @@ impl Job {
         if !folder.is_dir() {
             return Err(format!("the project's folder {} isn't there", folder.display()));
         }
+        let key = paths.openrouter_key();
         let session = || if self.fresh { None } else { read_json::<String>(&host.file).ok().flatten() };
         // The owner may have given it another model since this run began.
         let now = self.home.cards().iter().find(|c| c.name == self.card.name).map(|c| c.kind.clone());
@@ -121,7 +122,7 @@ impl Job {
             }
             CardKind::OpenRouter(s) => {
                 let settings = Settings { context: s.context, max_tokens: s.max_tokens, vision: s.vision, ..Settings::default() };
-                return self.native(&OpenRouter::new(s, &paths.openrouter_key())?, settings, &host, folder);
+                return self.native(&OpenRouter::new(s, &key)?, settings, &host, folder);
             }
             CardKind::ClaudeCode(settings) => {
                 Claude { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
@@ -130,7 +131,7 @@ impl Job {
                 Codex { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
             }
             CardKind::Antigravity(settings) => {
-                Antigravity { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
+                Antigravity { settings, project: folder, key: &key, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
             }
         })
     }
