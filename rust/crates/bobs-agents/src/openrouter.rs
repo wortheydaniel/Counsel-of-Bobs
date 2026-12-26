@@ -67,7 +67,7 @@ impl<'a> OpenRouter<'a> {
         }
         ours.retain(|e| calls_tools(e));
         if ours.is_empty() {
-            return Err(format!("{model} can't call tools there, and agents work with those"));
+            return Err(format!("{model} can't call tools there, and agents work with those{anyway}"));
         }
         if done.context == 0 {
             done.context = smallest(ours).ok_or("OpenRouter doesn't say how much context it has, so you have to")?;

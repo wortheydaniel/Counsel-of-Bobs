@@ -156,18 +156,24 @@ pub fn run(arguments: &[String]) -> Done {
             } else if known.iter().any(|p| p.project.name == project) {
                 Some(project.to_string())
             } else {
-                return Err(format!("no such command or project: {project}. Try `bobs help`"));
+                return Err(format!("no such command or project: {}. Try `bobs help`", shown(project)));
             };
             // Something to start with, if you're in a folder that could be a project.
             let folder = std::env::current_dir().ok().and_then(|d| bobs_engine::can_be_project(&own, &d).ok());
             let folder = folder.and_then(|f| f.into_os_string().into_string().ok());
             bobs_tui::run(Arc::new(client), open, folder)?;
         }
-        // Such as a key after a misspelled `bobs key`. It must not come back in what's printed.
-        _ if has_secret(&arguments.join(" ")) => return Err(format!("no such command: {command}. Try `bobs help`")),
-        _ => return Err(format!("no such command: {}. Try `bobs help`", arguments.join(" "))),
+        _ => {
+            let words: Vec<_> = arguments.iter().map(|a| shown(a)).collect();
+            return Err(format!("no such command: {}. Try `bobs help`", words.join(" ")));
+        }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// A word that was typed, unless it's a key, such as after a misspelled `bobs key`. That must not come back in what's printed.
+fn shown(word: &str) -> &str {
+    if has_secret(word) { "(a key)" } else { word }
 }
 
 impl bobs_tui::Daemon for Client {

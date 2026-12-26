@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{Do, Msg, Purpose};
+use crate::app::{Do, Msg, Purpose, Typing};
 use crate::keys::Key;
 use crate::model::tests::{asked, ended, event, text, tool};
 use crate::system::Gpu;
@@ -768,6 +768,7 @@ fn a_card_at_openrouter_can_get_another_model() {
     // The daemon finds out what it can take.
     assert!(matches!(kind, CardKind::OpenRouter(s) if s.model == "acme/tiny" && s.context == 0));
     assert_eq!(done, "claude now runs on acme/tiny.");
+    app.on(Msg::Answer(Purpose::Changed { card: "claude".into(), done: done.into() }, Ok(Reply::Ok)));
     // What providers may do is typed after the model.
     keys(&mut app, "w");
     app.on(Msg::Answer(Purpose::Offers("claude".into()), Err("off".into())));
@@ -800,8 +801,22 @@ fn nothing_overtakes_a_change_at_openrouter() {
     app.on(Msg::Key(Key::Down));
     assert!(matches!(&keys(&mut app, "\nhi\n")[..], [Do::Ask(Request::Send { card, .. }, _)] if card != "claude"));
     app.on(Msg::Key(Key::Up));
+    // The same card can't be changed again meanwhile, or the older choice could arrive last and stay.
+    keys(&mut app, "w");
+    app.on(Msg::Answer(Purpose::Offers("claude".into()), Err("off".into())));
+    assert_eq!(keys(&mut app, "\nacme/tiny --may-train\n"), []);
+    // Nor can a job start or go on, whichever way it's asked for.
+    assert!(app.overtakes(Typing::Job));
+    let mut stopped = app.overview.clone();
+    stopped.projects[0].jobs = vec![job(JobState::Stopped, "")];
+    app.on(Msg::Overview(stopped));
+    assert_eq!(keys(&mut app, "jr"), []);
+    app.on(Msg::Key(Key::Esc));
     // Whatever came of it, now it can be sent.
     app.on(Msg::Answer(purpose.clone(), Err("no internet".into())));
+    assert!(!app.overtakes(Typing::Job));
+    assert!(matches!(&keys(&mut app, "jr")[..], [Do::Ask(Request::ResumeJob { job: 3, .. }, _)]));
+    app.on(Msg::Key(Key::Esc));
     assert!(matches!(&keys(&mut app, "\nsecret plans\n")[..], [Do::Ask(Request::Send { card, .. }, _)] if card == "claude"));
 }
 
@@ -817,6 +832,11 @@ fn the_first_card_that_is_asked_for_leads() {
     app.on(Msg::Key(Key::Paste("claude".into())));
     assert_eq!(keys(&mut app, "\n"), []);
     assert!(shown(&mut app).contains("llama is still being added"));
+    // Another one at OpenRouter could be faster as well. What was typed stays.
+    app.on(Msg::Key(Key::Paste("openrouter acme/llama-9b".into())));
+    assert_eq!(keys(&mut app, "\n"), []);
+    assert!(shown(&mut app).contains("❯ openrouter acme/llama-9b"));
+    app.on(Msg::Key(Key::Esc));
     app.on(Msg::Answer(purpose.clone(), Ok(Reply::Ok)));
     app.on(Msg::Key(Key::Paste("claude".into())));
     assert_eq!(adds(&keys(&mut app, "\n")).name, "claude");

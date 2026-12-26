@@ -514,14 +514,19 @@ impl App {
     }
 
     fn add_card(&mut self, name: String, kind: CardKind) -> Vec<Do> {
-        if let (true, Some(first)) = (self.overview.cards.is_empty(), self.waiting.first()) {
-            // The first card leads, and that has to be the one that was asked for first.
-            self.say(format!("{first} is still being added. Add this one after that."), false);
+        if self.first_is_coming() {
             return Vec::new();
         }
         let free = free(&name, |n| self.card(n).is_some());
         let done = format!("Added {free}.");
         vec![Do::Ask(Request::AddCard { card: Card { name: free, lead: false, kind } }, Purpose::Tell(done))]
+    }
+
+    /// Whether the first card of all is still being added. It leads, so no other one may get there before it.
+    fn first_is_coming(&mut self) -> bool {
+        let Some(first) = self.waiting.first().filter(|_| self.overview.cards.is_empty()) else { return false };
+        self.say(format!("{first} is still being added. Add this one after that."), false);
+        true
     }
 
     fn add_from_openrouter(&mut self, typed: &str, settings: &str) -> Vec<Do> {
@@ -532,8 +537,12 @@ impl App {
                 return Vec::new();
             }
         };
+        if self.first_is_coming() {
+            self.prompt = Some(Prompt { what: Typing::Card, cursor: typed.chars().count(), text: typed.chars().collect() });
+            return Vec::new();
+        }
         self.say("Asking OpenRouter about that model...", true);
-        let name = free(&short_name(&model), |n| self.card(n).is_some());
+        let name = free(&short_name(&model), |n| self.card(n).is_some() || self.waiting.iter().any(|w| w == n));
         let settings = OpenRouter { model, context: context.unwrap_or(0), data: data.unwrap_or_default(), ..OpenRouter::default() };
         let card = Card { name, lead: false, kind: CardKind::OpenRouter(Box::new(settings)) };
         self.waiting.push(card.name.clone());
@@ -541,15 +550,17 @@ impl App {
         vec![Do::Ask(Request::AddCard { card }, purpose)]
     }
 
-    /// The card that this would reach before its change does. It could still run on the old model then, or let providers do what
-    /// the owner has just taken back.
-    fn overtakes(&self, what: Typing) -> Option<String> {
+    /// Whether this would reach a card before its change does, and says so. The card could still run on the old model then, or
+    /// let providers do what the owner has just taken back.
+    pub fn overtakes(&mut self, what: Typing) -> bool {
         let reaches = |card: &String| match what {
             Typing::Message => self.selected == EVERYONE || self.selected == *card,
             Typing::Job | Typing::Answer(_) => true,
             _ => false,
         };
-        self.waiting.iter().find(|c| self.card(c).is_some() && reaches(c)).cloned()
+        let Some(card) = self.waiting.iter().find(|c| self.card(c).is_some() && reaches(c)) else { return false };
+        self.say(format!("{card} is still being changed. Do this again in a moment."), false);
+        true
     }
 
     /// Do this once the owner says yes.
@@ -973,8 +984,7 @@ impl App {
     }
 
     fn typed(&mut self, what: Typing, text: &str) -> Vec<Do> {
-        if let Some(card) = self.overtakes(what) {
-            self.say(format!("{card} is still being changed. Send this again in a moment."), false);
+        if self.overtakes(what) {
             self.prompt = Some(Prompt { what, cursor: text.chars().count(), text: text.chars().collect() });
             return Vec::new();
         }

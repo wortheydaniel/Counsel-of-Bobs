@@ -133,6 +133,11 @@ impl App {
             done += &format!(" If it can look at images: bobs model {card} {name} --vision");
         }
         if matches!(new, CardKind::OpenRouter(_)) {
+            if self.waiting.contains(&card) {
+                // The answers could come the other way round, and then the older choice would stay.
+                self.say(format!("{card} is still being changed. Do this again in a moment."), false);
+                return Vec::new();
+            }
             self.say("Asking OpenRouter about that model...", true);
             self.waiting.push(card.clone());
             let purpose = Purpose::Changed { card: card.clone(), done };
