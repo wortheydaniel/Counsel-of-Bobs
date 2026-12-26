@@ -19,7 +19,8 @@ pub struct Ask<'a> {
     pub messages: &'a [Message],
     /// Tools the model may call, in the OpenAI format.
     pub tools: &'a json::Value,
-    pub max_tokens: u64,
+    /// The longest answer it may give. Without this, the server decides.
+    pub max_tokens: Option<u64>,
 }
 
 /// Part of an answer, as it arrives.
@@ -27,6 +28,8 @@ pub struct Ask<'a> {
 pub enum Piece<'a> {
     Text(&'a str),
     Thinking(&'a str),
+    /// Part of what it gives a tool.
+    Call(&'a str),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

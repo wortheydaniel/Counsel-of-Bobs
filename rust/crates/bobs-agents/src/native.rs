@@ -4,6 +4,7 @@
 //! It doesn't matter where the model runs. The tools always work on this computer, in this project.
 
 use crate::tools::{Tools, list};
+use crate::watch::Watch;
 use crate::{End, Host, RULES, Turn, history};
 use bobs_models::{Answer, Ask, Error, Message, Model, Piece, Role};
 use bobs_proto::json::Value;
@@ -17,16 +18,26 @@ const NUDGE: &str =
 const EMPTY: &str = "(Your last reply was empty. Carry on: start with a tool call, or answer.)";
 /// How often in a row an answer may be cut off at the length limit.
 const CUTS: u32 = 6;
-const KEEPS_CUTTING: &str = "the model's answers keep hitting the length limit (max_tokens on the card)";
+const KEEPS_CUTTING: &str = "the model's answers keep hitting the length limit (max_tokens on the card, or its context)";
+/// How often in a row an answer may be stopped because it only repeats itself.
+const LOOPS: u32 = 2;
+const REPEATING: &str =
+    "(You were only repeating yourself, so that answer was stopped. Try something different, or say what's in the way.)";
 const TOO_LONG: &str = "(Your answer was cut off at the length limit. Carry on in smaller pieces, and write long text to files.)";
+
+/// Without a limit, this much of the context stays free for an answer, or a quarter if that's less.
+const ROOM: u64 = 32_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     pub context: u64,
-    pub max_tokens: u64,
+    /// The longest single answer. Without a limit, answers that only repeat themselves are stopped.
+    pub max_tokens: Option<u64>,
     pub vision: bool,
     pub command_time: Duration,
     pub run_time: Duration,
+    /// After this long with one answer, the owner gets a note.
+    pub long: Duration,
     pub max_moves: u32,
     /// How long to wait before asking a busy or broken server again.
     pub retry: Duration,
@@ -36,10 +47,11 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             context: 32_768,
-            max_tokens: 8_000,
+            max_tokens: None,
             vision: false,
             command_time: Duration::from_secs(600),
             run_time: Duration::from_secs(120 * 60),
+            long: Duration::from_secs(10 * 60),
             max_moves: 250,
             retry: Duration::from_secs(4),
         }
@@ -81,10 +93,11 @@ impl NativeLoop<'_> {
         let (list, end) = (list(set.vision, changes), Instant::now() + set.run_time);
         // The tools' descriptions and the answer need room too.
         let tools_size = list.to_string().len() / 3;
-        let most = (set.context.saturating_sub(set.max_tokens) as usize).saturating_sub(tools_size);
+        let room = set.max_tokens.unwrap_or((set.context / 4).min(ROOM));
+        let most = (set.context.saturating_sub(room) as usize).saturating_sub(tools_size);
         let mut gauge = Gauge { known: history::size(talk), real: 1, guess: 1 };
         let mut halved = 0;
-        let (mut empty, mut cut, mut nudged) = (0, 0, false);
+        let (mut empty, mut cut, mut loops, mut nudged) = (0, 0, 0, false);
         let mut repeats: HashMap<String, u32> = HashMap::new();
         for number in 1.. {
             for text in host.messages() {
@@ -108,8 +121,18 @@ impl NativeLoop<'_> {
                 }
             }
             let guess = history::size(talk);
-            let answer = match self.ask(talk, &list, host, stop) {
-                Ok(answer) => answer,
+            let answer = match self.ask(talk, &list, end, host, stop) {
+                Ok(Some(answer)) => answer,
+                Ok(None) if Instant::now() >= end => continue, // the check above ends it
+                Ok(None) => {
+                    loops += 1;
+                    if loops > LOOPS {
+                        return End::new(EndState::Error, "the model keeps repeating itself");
+                    }
+                    host.event(What::Note { text: "It was only repeating itself, so that answer was stopped. It tries again.".into() });
+                    talk.push(Message::user(REPEATING));
+                    continue;
+                }
                 Err(Error::Stopped) => return End::new(EndState::Stopped, "stopped"),
                 Err(Error::Refused(why)) if halved < 2 && says_too_long(&why) => {
                     halved += 1;
@@ -123,6 +146,7 @@ impl NativeLoop<'_> {
                 }
                 Err(e) => return End::new(EndState::Error, e.to_string()),
             };
+            loops = 0;
             gauge.learn(guess, (answer.prompt_tokens as usize).saturating_sub(tools_size));
             history::drop_images(talk);
             let text = visible(&answer.text);
@@ -189,24 +213,44 @@ impl NativeLoop<'_> {
     }
 
     /// One answer. Asks again a few times when the server is busy or the answer broke off.
-    fn ask(&self, messages: &[Message], tools: &Value, host: &dyn Host, stop: &Stop) -> Result<Answer, Error> {
+    /// It's None if it was stopped on the way, because it only repeated itself or the time was up.
+    fn ask(&self, messages: &[Message], tools: &Value, end: Instant, host: &dyn Host, stop: &Stop) -> Result<Option<Answer>, Error> {
         debug_assert_eq!(messages[0].role, Role::System);
         let ask = Ask { messages, tools, max_tokens: self.settings.max_tokens };
         let mut tries = 0;
         loop {
             let start = Instant::now();
-            let answer = self.model.answer(&ask, stop, &mut |piece| {
-                host.event(match piece {
-                    Piece::Text(text) => What::Text { text: text.into() },
-                    Piece::Thinking(text) => What::Thinking { text: text.into() },
-                });
+            // Stops only this answer. The owner's stop does that too.
+            let enough = Stop::new();
+            let too = enough.clone();
+            let _link = stop.on_stop(move || too.stop());
+            let (mut watch, mut told) = (Watch::default(), false);
+            let answer = self.model.answer(&ask, &enough, &mut |piece| {
+                if Instant::now() >= end || self.settings.max_tokens.is_none() && watch.add(piece) {
+                    enough.stop();
+                }
+                if !told && start.elapsed() >= self.settings.long {
+                    told = true;
+                    let minutes = self.settings.long.as_secs() / 60;
+                    host.event(What::Note {
+                        text: format!("It's been on this one answer for {minutes} minutes. Stop it if that looks wrong."),
+                    });
+                }
+                match piece {
+                    Piece::Text(text) => host.event(What::Text { text: text.into() }),
+                    Piece::Thinking(text) => host.event(What::Thinking { text: text.into() }),
+                    Piece::Call(_) => {} // shown once it's whole
+                }
             });
+            if enough.is_stopped() {
+                return if stop.is_stopped() { Err(Error::Stopped) } else { Ok(None) };
+            }
             tries += 1;
             match answer {
                 Ok(answer) => {
                     let millis = start.elapsed().as_millis() as u64;
                     host.event(What::Usage { prompt: answer.prompt_tokens, completion: answer.completion_tokens, millis });
-                    return Ok(answer);
+                    return Ok(Some(answer));
                 }
                 Err(e @ (Error::Busy(_) | Error::Off(_) | Error::CutOff(_))) if tries < 3 => {
                     host.event(What::Note { text: format!("{e}. Asking again.") });

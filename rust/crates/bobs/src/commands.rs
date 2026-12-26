@@ -26,7 +26,8 @@ bobs - AI agents that work on your projects
   bobs card add antigravity [NAME]   add Google's Antigravity CLI (agy), on your own plan
        [--model M] [--program PATH]
   bobs card add URL [NAME]           add a model server, such as http://127.0.0.1:8001/v1
-       [--model M] [--context N] [--max-tokens N] [--vision]
+       [--model M] [--context N] [--vision]
+       [--max-tokens N]              cut answers off there, instead of watching for repeats
   bobs card remove NAME
   bobs model CARD [MODEL]            the models it can have, or swap to one; 'default' is the agent's own
        [--context N] [--vision]      for a model server's
@@ -358,7 +359,7 @@ fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
             };
             let mut server = ModelServer::choose(url, &models, given.value("model"), given.number("context")?)?;
             server.vision = given.flag("vision");
-            server.max_tokens = given.number("max-tokens")?.unwrap_or(server.max_tokens);
+            server.max_tokens = given.number("max-tokens")?;
             (server.short_name(), CardKind::ModelServer(server))
         }
     };

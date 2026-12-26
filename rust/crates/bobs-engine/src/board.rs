@@ -684,7 +684,7 @@ fn check_kind(kind: &CardKind) -> Result<(), String> {
     match kind {
         CardKind::ModelServer(server) => {
             OpenAiServer::new(server).map_err(|e| e.to_string())?;
-            if server.max_tokens == 0 || server.max_tokens > server.context / 2 {
+            if server.max_tokens.is_some_and(|most| most == 0 || most > server.context / 2) {
                 return Err("max_tokens must be above 0 and at most half of the context".into());
             }
         }

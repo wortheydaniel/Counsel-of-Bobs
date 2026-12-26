@@ -68,7 +68,19 @@ bobs card add codex --program ~/tools/codex
 bobs card add antigravity --model gemini-4-carbon-high
 ```
 
-`--vision` lets a model look at images in the project. `--max-tokens` is the longest single answer.
+`--vision` lets a model look at images in the project. `--max-tokens` limits how long a single answer can get: see [below](#when-a-model-gets-stuck).
+
+### When a model gets stuck
+
+bobs doesn't limit how much a model of your own thinks or writes. It watches the answer while it's written instead:
+
+- **It only repeats itself:** that answer is stopped, and the model is told to try something else. After three in a row the run ends.
+- **It's been on one answer for 10 minutes:** you get a note in the chat. It goes on, because it may only be hard work. Stop it if it looks wrong.
+- **Its run takes two hours:** it ends, also in the middle of an answer.
+
+This only notices the same words over and over. A model that goes in circles with other words each time is for you to spot, or for the time limit.
+
+If you'd rather have a limit, add the card with `--max-tokens 8000`. Then an answer is cut off there, and nobody watches for repeats. Thinking counts too, so leave enough room. Cards from before keep the limit they had: remove such a card and add it again to be rid of it.
 
 ### Swapping the model
 

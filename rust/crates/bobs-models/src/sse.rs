@@ -76,6 +76,7 @@ fn add(answer: &mut Answer, delta: &Value, piece: &mut dyn FnMut(Piece)) -> Resu
         }
         if let Some(arguments) = part["function"]["arguments"].as_str() {
             call.function.arguments.push_str(arguments);
+            piece(Piece::Call(arguments));
         }
     }
     Ok(())
@@ -104,13 +105,14 @@ pub fn message(error: &Value) -> String {
 mod tests {
     use super::*;
 
-    fn run(stream: &str) -> (Result<Answer, Error>, String, String) {
-        let (mut text, mut thinking) = (String::new(), String::new());
+    fn run(stream: &str) -> (Result<Answer, Error>, String, String, String) {
+        let (mut text, mut thinking, mut calls) = (String::new(), String::new(), String::new());
         let answer = read(&mut stream.as_bytes(), &mut |p| match p {
             Piece::Text(t) => text += t,
             Piece::Thinking(t) => thinking += t,
+            Piece::Call(t) => calls += t,
         });
-        (answer, text, thinking)
+        (answer, text, thinking, calls)
     }
 
     /// Lines as vLLM 0.35 sends them for qwen.
@@ -135,12 +137,13 @@ data: [DONE]
 
     #[test]
     fn a_vllm_answer_with_a_tool_call() {
-        let (answer, text, thinking) = run(VLLM);
+        let (answer, text, thinking, calls) = run(VLLM);
         let answer = answer.unwrap();
         assert_eq!((text.as_str(), thinking.as_str(), answer.text.as_str()), ("Listing.", "I should", "Listing."));
         assert_eq!((answer.prompt_tokens, answer.completion_tokens, answer.cut), (277, 75, false));
         assert_eq!(answer.calls.len(), 1);
         assert_eq!((answer.calls[0].id.as_str(), answer.calls[0].function.arguments.as_str()), ("t1", r#"{"command": "ls -la"}"#));
+        assert_eq!(calls, r#"{"command": "ls -la"}"#, "it can be watched while it's written");
     }
 
     #[test]

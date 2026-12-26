@@ -10,6 +10,7 @@ mod native;
 mod program;
 mod tools;
 mod utf8;
+mod watch;
 
 pub use antigravity::Antigravity;
 pub use claude::Claude;

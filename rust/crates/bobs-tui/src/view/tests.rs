@@ -11,8 +11,13 @@ use bobs_proto::{
 const NOW: u64 = 1_798_130_030_000;
 
 fn overview() -> Overview {
-    let server =
-        ModelServer { url: "http://127.0.0.1:1/v1".into(), model: "qwen3.5-122b".into(), context: 9000, vision: false, max_tokens: 100 };
+    let server = ModelServer {
+        url: "http://127.0.0.1:1/v1".into(),
+        model: "qwen3.5-122b".into(),
+        context: 9000,
+        vision: false,
+        max_tokens: Some(100),
+    };
     let card = |name: &str, lead, kind, up| CardState { card: Card { name: name.into(), lead, kind }, up };
     let project = |name: &str, blocked: &[&str]| ProjectState {
         project: Project {
@@ -739,7 +744,7 @@ fn a_model_server_card_can_move_to_another_server() {
     let todo = keys(&mut app, "j\n");
     let CardKind::ModelServer(server) = changes(&todo).1 else { panic!() };
     // 100 was the owner's own choice, so it stays.
-    assert_eq!((server.url.as_str(), server.context, server.max_tokens), (there, 40_000, 100));
+    assert_eq!((server.url.as_str(), server.context, server.max_tokens), (there, 40_000, Some(100)));
     // Without a context size, it asks for that.
     show(&mut app);
     assert_eq!(keys(&mut app, "jj\n"), []);
