@@ -78,13 +78,13 @@ bobs doesn't limit how much a model of your own thinks or writes. It watches the
 - **It's been on one answer for 10 minutes:** you get a note in the chat. It goes on, because it may only be hard work. Stop it if it looks wrong.
 - **Its run takes two hours:** it ends, also in the middle of an answer.
 
-This only notices the same words over and over: a passage of up to 8,000 bytes that comes back at least four times in a row, and 8,000 bytes of that in all. In what it writes to a file or gives a command, it takes 32,000. So a table with many equal rows is fine. If you want the same line a thousand times, ask for a command that writes it. A model that goes in circles with other words each time is for you to spot, or for the time limit.
+This only notices the same words over and over: a passage of up to 8,000 bytes that comes back at least four times in a row, and 8,000 bytes of that in all. In what it writes to a file or gives a command, it takes 32,000. So a table with a page of equal rows is fine. If you want the same line a thousand times, ask for a command that writes it. A model that goes in circles with other words each time is for you to spot, or for the time limit.
 
 If an answer gets longer than the model has context for, its server cuts it off. The model is told to carry on, and bobs keeps your request and the end of what it wrote.
 
 If you'd rather have a limit, add the card with `--max-tokens 8000`, or another number up to half of its context. Then an answer is cut off there, and nobody watches for repeats. Thinking counts too, so leave enough room.
 
-Cards from before keep the limit they had. `bobs cards` shows which ones have one. To be rid of it, remove the card and add it again. Its chats stay, but its roles, priority and lead go with it, so [set those again](#roles-and-priority) in each project.
+Cards from before keep the limit they had. `bobs cards` shows which ones have one. To be rid of it, remove the card and add it again, with `--vision` if it had that. Its chats stay, but its roles, priority and lead go with it, so [set those again](#roles-and-priority) in each project.
 
 ### Swapping the model
 

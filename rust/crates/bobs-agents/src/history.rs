@@ -11,8 +11,10 @@ const CUT: &str = "[older output removed to save room; run the command again if 
 const LATEST: usize = 6;
 const START: &str = "[the start was removed to save room]\n";
 const LEFT_OUT: &str = "[left out here to save room]";
-/// How much is left of something long that the model wrote.
+/// How much is left of a long answer.
 const KEPT: usize = 3_000;
+/// What's longer than this in a call is left out.
+const LONG: usize = 1_000;
 const INTERRUPTED: &str = "[interrupted before it finished; check what happened and run it again if it's still needed]";
 
 /// A rough token count, on the high side.
@@ -76,9 +78,9 @@ fn shorten(message: &mut Message) {
     if text.len() > KEPT + START.len() {
         message.content = Content::Text(START.to_string() + &text[text.ceil_char_boundary(text.len() - KEPT)..]);
     }
-    for call in message.tool_calls.iter_mut().filter(|c| c.function.arguments.len() > KEPT) {
+    for call in message.tool_calls.iter_mut().filter(|c| c.function.arguments.len() > LONG) {
         let Some(Value::Object(mut given)) = arguments(call) else { continue };
-        for value in given.values_mut().filter(|v| v.as_str().is_some_and(|t| t.len() > KEPT / 3)) {
+        for value in given.values_mut().filter(|v| v.as_str().is_some_and(|t| t.len() > LONG)) {
             *value = LEFT_OUT.into();
         }
         call.function.arguments = Value::Object(given).to_string();
@@ -187,6 +189,14 @@ mod tests {
             assert!(room > 90_000 || m[1].text() == "the task", "{room}: {}", m[1].text());
             assert_eq!(m[m.len() - 1], long[long.len() - 1], "{room}");
         }
+        // Many calls at once that aren't so long.
+        let calls = (0..12).map(|i| {
+            let arguments = json::json!({"path": format!("{i}.txt"), "content": "x".repeat(2_800)}).to_string();
+            ToolCall { function: Function { arguments, ..call("").function }, ..call(&i.to_string()) }
+        });
+        let mut m = vec![Message::system("rules"), Message::user("the task"), Message::assistant("", calls.collect())];
+        shrink(&mut m, 4_000);
+        assert!(size(&m) <= 4_000 && m[2].tool_calls[11].function.arguments.contains("11.txt"), "{}", size(&m));
         // An answer that was cut off can go on from its end.
         let mut m = vec![Message::system("rules"), Message::user("the task"), Message::assistant("€".repeat(50_000) + "end", vec![])];
         shrink(&mut m, 2_000);

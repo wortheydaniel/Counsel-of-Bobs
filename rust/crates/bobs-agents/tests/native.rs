@@ -430,6 +430,29 @@ fn time_passes_while_the_server_is_silent_too() {
 }
 
 #[test]
+fn an_answer_that_is_over_leaves_nothing_behind() {
+    /// Doesn't look at whether it was stopped, and then breaks.
+    struct Careless(usize);
+    impl Model for Careless {
+        fn answer(&self, _: &Ask, _: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+            (0..self.0).for_each(|_| piece(Piece::Text("Wait, let me check that again. ")));
+            assert!(self.0 > 0, "broken on purpose");
+            Err(Error::CutOff("gone".into()))
+        }
+    }
+    // What still arrives after a stop isn't shown: 8,000 bytes of each of the three answers are.
+    let f = Fixture::new(Vec::new());
+    assert!(f.run_on(&Careless(10_000), "go").text.contains("repeating itself"));
+    let shown = f.events.lock().unwrap().iter().filter(|w| matches!(w, What::Text { .. })).count();
+    assert!((3 * 250..3 * 300).contains(&shown), "{shown}");
+    // The clock doesn't go on for two hours when the answer ends with a panic.
+    let start = Instant::now();
+    let run = std::panic::AssertUnwindSafe(|| f.run_on(&Careless(0), "go"));
+    assert!(std::panic::catch_unwind(run).is_err());
+    assert!(start.elapsed() < Duration::from_secs(60));
+}
+
+#[test]
 fn a_broken_server_is_asked_again_but_not_for_ever() {
     let broken = || Err(Error::CutOff("gone".into()));
     let f = Fixture::new(vec![broken(), Err(Error::Busy("x".into())), say("ok")]);
