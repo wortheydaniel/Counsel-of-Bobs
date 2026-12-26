@@ -1,7 +1,7 @@
 //! These run real commands, so they need bubblewrap.
 
 use bobs_proto::Stop;
-use bobs_sandbox::{Limits, Outcome, Rules, Sandbox, selftest};
+use bobs_sandbox::{Closed, Limits, Outcome, Rules, Sandbox, selftest};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
@@ -137,6 +137,25 @@ fn a_new_repo_is_reported() {
     assert!(sandbox.new_git_folders().unwrap().is_empty());
     assert!(sh(&sandbox, "mkdir -p x/.git", LIMITS).ok());
     assert_eq!(sandbox.new_git_folders().unwrap(), [temp.0.canonicalize().unwrap().join("project/x/.git")]);
+}
+
+#[test]
+fn folders_that_agents_run_things_from_are_there_until_the_last_run_ends() {
+    let temp = Temp::new();
+    let project = temp.0.join("project");
+    fs::create_dir_all(project.join("_agent")).unwrap();
+    let there = || [".agents", ".agent", "_agents", "_agent"].map(|name| project.join(name).is_dir());
+    let (first, second) = (Closed::new(&project).unwrap(), Closed::new(&project).unwrap());
+    assert_eq!((there(), first.folders().len()), ([true; 4], 4));
+    drop(first);
+    assert_eq!(there(), [true; 4], "the second one still needs them");
+    fs::write(project.join(".agent/mine"), "").unwrap();
+    drop(second);
+    assert_eq!(there(), [false, true, false, true], "the owner's stay, and only those");
+
+    symlink("elsewhere", project.join(".agents")).unwrap();
+    assert!(Closed::new(&project).unwrap_err().to_string().contains(".agents is a link"));
+    assert_eq!(there(), [false, true, false, true]);
 }
 
 #[test]

@@ -276,6 +276,40 @@ fn antigravity_gets_limits_that_fit_the_turn() {
     }
 }
 
+/// It starts the hooks and servers that it finds in these by itself, and not in its sandbox.
+const RUNS_FROM: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+
+#[test]
+fn antigravity_cant_write_where_it_would_run_things_from() {
+    // Its sandbox can't close a folder that isn't there, so they all have to be there while it works.
+    let f = Fixture::new(&format!("ls -d .agents .agent _agents _agent > seen\ntouch _agent/mine\n{AGY}"));
+    let top = f.top.canonicalize().unwrap();
+    for folder in ["_agent", ".git/hooks", "sub/.git", ".bobs"] {
+        fs::create_dir_all(top.join(folder)).unwrap();
+    }
+    assert_eq!(f.antigravity(&work(), None).state, EndState::Done);
+    assert_eq!(f.file("seen").lines().count(), RUNS_FROM.len(), "{}", f.file("seen"));
+    let args = f.file("args");
+    let settings = args.lines().skip_while(|l| *l != "--settings").nth(1).unwrap();
+    let settings: bobs_proto::json::Value = bobs_proto::json::from_str(settings).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for closed in RUNS_FROM.into_iter().chain([".git", "sub/.git", ".bobs"]) {
+        let rule = format!("write_file({})", top.join(closed).display());
+        assert!(deny.iter().any(|r| *r == *rule), "{closed} is open");
+    }
+    // Only what was made for it goes away again.
+    let left: Vec<_> = RUNS_FROM.into_iter().filter(|name| top.join(name).exists()).collect();
+    assert!(left == ["_agent"] && top.join("_agent/mine").exists(), "{left:?}");
+
+    // It could put a folder in the place of a link.
+    fs::remove_file(top.join("seen")).unwrap();
+    std::os::unix::fs::symlink("sub", top.join(".agents")).unwrap();
+    let end = f.antigravity(&work(), None);
+    assert!(end.state == EndState::Error && end.text.contains(".agents is a link"), "{end:?}");
+    assert!(!top.join("seen").exists(), "it worked anyway");
+    assert_eq!(f.antigravity(&Turn { changes: false, ..work() }, None).state, EndState::Done);
+}
+
 const REFUSED: &str = r#"cat <<'X'
 {"event":"init","conversation_id":"c-1"}
 {"event":"step_update","step_update":{"conversation_id":"c-1","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"I'll try."}}

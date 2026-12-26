@@ -9,10 +9,13 @@
 //! For a peer's model, whose answers decide which commands run here, turn the network off and hide secrets.
 //! If the sandbox can't start, the command fails. Nothing ever falls back to running without it.
 
+mod closed;
 mod files;
 mod run;
 mod selftest;
 
+pub use closed::Closed;
+pub use files::git_folders;
 pub use run::{Limits, Outcome};
 pub use selftest::{Check, selftest};
 

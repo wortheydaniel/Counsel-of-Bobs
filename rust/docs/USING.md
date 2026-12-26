@@ -268,6 +268,7 @@ In your projects, only the memory is stored, and in this repo only the shared sk
 | "claude isn't installed", but it is | add it with `--program` and the full path |
 | Claude Code, Codex or Antigravity fails | run `claude`, `codex` or `agy` by itself once and sign in |
 | Antigravity "wasn't allowed to do something" | it wanted to go outside its sandbox or the project. It goes on without that, and says in its answer what it couldn't do |
+| "`.agents` is a link" | an agent could swap a link for a folder with its own hooks. Put a real folder there, or let it only look |
 | "The sandbox can't start" | `bobs doctor` says why. On Ubuntu, see the [install steps](../README.md#install) |
 | Agents fail in a project that's been moved or deleted | `bobs doctor` finds it. Take it off the list with `r`, and add it again from its new place |
 | An older version is still working | wait until it's done, or `bobs shutdown` |

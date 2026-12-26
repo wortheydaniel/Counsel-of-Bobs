@@ -9,6 +9,8 @@ use crate::program::{Finish, end_leftovers, find, run};
 use crate::{End, Host, RULES, Turn};
 use bobs_proto::json::{Value, json};
 use bobs_proto::{EndState, Stop, Subscription, What};
+use bobs_sandbox::{Closed, git_folders};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -74,9 +76,12 @@ impl Antigravity<'_> {
     }
 
     fn once(&self, turn: &Turn, ask: &str, session: Option<&str>, end: Instant, host: &dyn Host, stop: &Stop) -> Result<Went, String> {
+        // It runs things from these by itself, outside its sandbox. They have to be there for as long as it works.
+        let closed = if turn.changes { Some(Closed::new(self.project).map_err(|e| e.to_string())?) } else { None };
+        let limits = self.limits(turn, closed.as_ref()).map_err(|e| format!("couldn't look through the project: {e}"))?;
         let mut command = Command::new(find("agy", self.settings.program.as_deref())?);
         command.args(["--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--sandbox"]);
-        command.arg("--settings").arg(self.limits(turn).to_string());
+        command.arg("--settings").arg(limits.to_string());
         if let Some(model) = &self.settings.model {
             command.args(["--model", model]);
         }
@@ -115,7 +120,7 @@ impl Antigravity<'_> {
     }
 
     /// Its settings for this turn only. They don't change the owner's own.
-    fn limits(&self, turn: &Turn) -> Value {
+    fn limits(&self, turn: &Turn, closed: Option<&Closed>) -> io::Result<Value> {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
         let write = |path: &Path| format!("write_file({})", real(path).display());
         let project = real(self.project);
@@ -129,15 +134,19 @@ impl Antigravity<'_> {
         if turn.changes {
             allow.push(write(&project));
             allow.extend(turn.new_skills.as_deref().map(write));
+            // Git runs hooks outside the sandbox too, and the project's memory goes to every agent.
+            deny.extend(git_folders(&project)?.iter().map(|p| write(p)));
+            deny.push(write(&project.join(".bobs")));
+            deny.extend(closed.into_iter().flat_map(Closed::folders).map(|p| write(p)));
         } else {
             deny.push(write(&project));
         }
-        json!({
+        Ok(json!({
             "agentMode": "", // "auto" would let it decide by itself to run things outside the sandbox
             "enableTerminalSandbox": true,
             "toolPermission": "proceed-in-sandbox",
             "permissions": {"allow": allow, "deny": deny},
-        })
+        }))
     }
 }
 
