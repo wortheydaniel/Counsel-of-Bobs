@@ -276,29 +276,33 @@ fn antigravity_gets_limits_that_fit_the_turn() {
     }
 }
 
-/// It starts the hooks and servers that it finds in these by itself, and not in its sandbox.
-const RUNS_FROM: [&str; 4] = [".agents", ".agent", "_agents", "_agent"];
+/// It starts the hooks and servers that it finds in the last four by itself, not in its sandbox. The first goes to every agent.
+const CLOSED: [&str; 5] = [".bobs", ".agents", ".agent", "_agents", "_agent"];
 
 #[test]
 fn antigravity_cant_write_where_it_would_run_things_from() {
     // Its sandbox can't close a folder that isn't there, so they all have to be there while it works.
-    let f = Fixture::new(&format!("ls -d .agents .agent _agents _agent > seen\ntouch _agent/mine\n{AGY}"));
+    let f = Fixture::new(&format!("ls -d {} > seen\ntouch _agent/mine\n{AGY}", CLOSED.join(" ")));
     let top = f.top.canonicalize().unwrap();
-    for folder in ["_agent", ".git/hooks", "sub/.git", ".bobs"] {
+    for folder in ["_agent", ".git/hooks", "sub/.git"] {
         fs::create_dir_all(top.join(folder)).unwrap();
     }
+    // When it only looks, all of the project is closed.
+    assert_eq!(f.antigravity(&Turn { changes: false, ..work() }, None).state, EndState::Done);
+    assert_eq!(f.file("seen"), "_agent\n");
+
     assert_eq!(f.antigravity(&work(), None).state, EndState::Done);
-    assert_eq!(f.file("seen").lines().count(), RUNS_FROM.len(), "{}", f.file("seen"));
+    assert_eq!(f.file("seen").lines().count(), CLOSED.len(), "{}", f.file("seen"));
     let args = f.file("args");
     let settings = args.lines().skip_while(|l| *l != "--settings").nth(1).unwrap();
     let settings: bobs_proto::json::Value = bobs_proto::json::from_str(settings).unwrap();
     let deny = settings["permissions"]["deny"].as_array().unwrap();
-    for closed in RUNS_FROM.into_iter().chain([".git", "sub/.git", ".bobs"]) {
+    for closed in CLOSED.into_iter().chain([".git", "sub/.git"]) {
         let rule = format!("write_file({})", top.join(closed).display());
         assert!(deny.iter().any(|r| *r == *rule), "{closed} is open");
     }
     // Only what was made for it goes away again.
-    let left: Vec<_> = RUNS_FROM.into_iter().filter(|name| top.join(name).exists()).collect();
+    let left: Vec<_> = CLOSED.into_iter().filter(|name| top.join(name).exists()).collect();
     assert!(left == ["_agent"] && top.join("_agent/mine").exists(), "{left:?}");
 
     // It could put a folder in the place of a link.
@@ -308,6 +312,17 @@ fn antigravity_cant_write_where_it_would_run_things_from() {
     assert!(end.state == EndState::Error && end.text.contains(".agents is a link"), "{end:?}");
     assert!(!top.join("seen").exists(), "it worked anyway");
     assert_eq!(f.antigravity(&Turn { changes: false, ..work() }, None).state, EndState::Done);
+}
+
+#[test]
+fn antigravity_says_why_it_cant_work_among_very_many_repos() {
+    let f = Fixture::new(AGY);
+    let long = "a-folder-with-a-long-name".repeat(5);
+    for n in 0..900 {
+        fs::create_dir_all(f.top.join(format!("{long}/{n}/.git"))).unwrap();
+    }
+    let end = f.antigravity(&work(), None);
+    assert!(end.state == EndState::Error && end.text.contains("too many git repos"), "{end:?}");
 }
 
 const REFUSED: &str = r#"cat <<'X'
