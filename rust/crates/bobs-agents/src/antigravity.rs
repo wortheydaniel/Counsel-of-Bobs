@@ -9,16 +9,21 @@ use crate::program::{Finish, end_leftovers, find, run};
 use crate::{End, Host, RULES, Turn};
 use bobs_proto::json::{Value, json};
 use bobs_proto::{EndState, Stop, Subscription, What};
+use bobs_sandbox::{CLOSED, Closed, git_folders};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// It ends its turn at the first thing that would need the owner's yes, so it's told that there won't be one.
 const NOBODY: &str = "Nobody can approve anything while you work. So never ask to run a command outside your sandbox, and don't write \
-outside the project: that would end your turn. Say in your report what you couldn't do. You can't make git commits here.\n\
+outside the project: that would end your turn. Say in your report what you couldn't do. You can look at git here, but not change \
+anything in .git: no commits, no staging and no other branch.\n\
 Your answers are read in a terminal: write file names as plain text, never as links.";
 const GO_ON: &str = "That isn't allowed here, and nobody can approve it. Don't try it again or work around it. Go on without it and finish. \
 In your report, say what you couldn't do.";
+/// Linux doesn't start a program with an argument that's longer than this.
+const MAX_ARGUMENT: usize = 128 << 10;
 /// How often it's told to go on in one turn.
 const TIMES: u32 = 5;
 /// Places in the home folder with keys and logins, which it has no reason to read.
@@ -49,7 +54,8 @@ impl Antigravity<'_> {
     /// Work on a turn. `session` is what [`Host::session`] last got.
     pub fn run(&self, turn: &Turn, session: Option<&str>, host: &dyn Host, stop: &Stop) -> End {
         let end = Instant::now() + self.time;
-        let first = format!("{}\n\n{RULES}\n\n{NOBODY}\n\n---\n\n{}", turn.about, turn.ask);
+        let closed = if turn.changes { CLOSED } else { "" };
+        let first = format!("{}\n\n{RULES}\n\n{NOBODY}\n{closed}\n\n---\n\n{}", turn.about, turn.ask);
         let (mut ask, mut session) = (first.clone(), session.map(String::from));
         let mut told = 0;
         loop {
@@ -74,9 +80,15 @@ impl Antigravity<'_> {
     }
 
     fn once(&self, turn: &Turn, ask: &str, session: Option<&str>, end: Instant, host: &dyn Host, stop: &Stop) -> Result<Went, String> {
+        // What's in these reaches other agents, or runs outside its sandbox. They have to be there for as long as it works.
+        let closed = if turn.changes { Some(Closed::new(self.project).map_err(|e| e.to_string())?) } else { None };
+        let limits = self.limits(turn, closed.as_ref()).map_err(|e| format!("couldn't look through the project: {e}"))?.to_string();
+        if limits.len() >= MAX_ARGUMENT {
+            return Err("there are too many git repos in this project to protect them all. Give it a smaller folder as its project".into());
+        }
         let mut command = Command::new(find("agy", self.settings.program.as_deref())?);
         command.args(["--input-format", "stream-json", "--output-format", "stream-json", "--no-server", "--sandbox"]);
-        command.arg("--settings").arg(self.limits(turn).to_string());
+        command.arg("--settings").arg(limits);
         if let Some(model) = &self.settings.model {
             command.args(["--model", model]);
         }
@@ -115,7 +127,7 @@ impl Antigravity<'_> {
     }
 
     /// Its settings for this turn only. They don't change the owner's own.
-    fn limits(&self, turn: &Turn) -> Value {
+    fn limits(&self, turn: &Turn, closed: Option<&Closed>) -> io::Result<Value> {
         let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.into());
         let write = |path: &Path| format!("write_file({})", real(path).display());
         let project = real(self.project);
@@ -129,15 +141,18 @@ impl Antigravity<'_> {
         if turn.changes {
             allow.push(write(&project));
             allow.extend(turn.new_skills.as_deref().map(write));
+            // Git runs hooks outside the sandbox too.
+            deny.extend(git_folders(&project)?.iter().map(|p| write(p)));
+            deny.extend(closed.into_iter().flat_map(Closed::folders).map(|p| write(p)));
         } else {
             deny.push(write(&project));
         }
-        json!({
+        Ok(json!({
             "agentMode": "", // "auto" would let it decide by itself to run things outside the sandbox
             "enableTerminalSandbox": true,
             "toolPermission": "proceed-in-sandbox",
             "permissions": {"allow": allow, "deny": deny},
-        })
+        }))
     }
 }
 
