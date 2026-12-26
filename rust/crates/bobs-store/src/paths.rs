@@ -48,6 +48,11 @@ impl Paths {
         self.config.join("about-you.md")
     }
 
+    /// The owner's OpenRouter key, in the form that `curl` reads. No card, project or agent in the sandbox can see it.
+    pub fn openrouter_key(&self) -> PathBuf {
+        self.config.join("openrouter-key")
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.run.join("daemon.sock")
     }

@@ -11,6 +11,7 @@ const MAX_LINE: usize = 4 << 20;
 const MAX_ANSWER: usize = 16 << 20;
 const MAX_CALLS: u64 = 64;
 
+/// It's only a whole answer if the server said that it's done.
 pub fn read(from: &mut impl BufRead, piece: &mut dyn FnMut(Piece)) -> Result<Answer, Error> {
     let mut answer = Answer::default();
     let (size, mut finished) = (Cell::new(0), false);

@@ -72,7 +72,7 @@ bobs card add antigravity --model gemini-4-carbon-high
 
 ### When a model gets stuck
 
-bobs doesn't limit how much a model of your own thinks or writes. It watches the answer while it's written instead:
+bobs doesn't limit how much a model of your own, or one at OpenRouter, thinks or writes. It watches the answer while it's written instead:
 
 - **It only repeats itself:** that answer is stopped, and the model is told to try something else. After three in a row the run ends.
 - **It's been on one answer for 10 minutes:** you get a note in the chat. It goes on, because it may only be hard work. Stop it if it looks wrong.
@@ -88,15 +88,62 @@ Cards from before keep the limit they had. `bobs cards` shows which ones have on
 
 ### Swapping the model
 
-Press `w` on a card for the models it can have, and Enter to swap. The agents are asked themselves, so the list is what your account and version offer now. For a model of your own it shows what its server has, and other servers on this computer. The last row is for a model that isn't listed, or a server on another computer.
+Press `w` on a card for the models it can have, and Enter to swap. The agents are asked themselves, so the list is what your account and version offer now. For a model of your own it shows what its server has, and other servers on this computer. For a card at OpenRouter it shows [those that can get the work](#who-gets-your-work), with what they cost. The last row is for a model that isn't listed, or a server on another computer.
 
 - A swap counts **in all projects**. To have two models side by side, add a second card.
 - Chats, roles and priority stay. A card that's working finishes its turn with the old model and reads your next message with the new one.
 - **Default** is what the agent itself is set to.
 - A limit set with `--max-tokens` stays, but becomes at most half of the new model's context.
 - A new model of your own starts without `--vision`, because not every model can look at images.
+- At OpenRouter, a new model's context and vision are looked up again. `--effort`, `--providers` and what they [may do with your work](#who-gets-your-work) stay.
 
 From the command line, `bobs model claude` lists them and `bobs model claude haiku` swaps.
+
+### OpenRouter
+
+A card can run on a model at [OpenRouter](https://openrouter.ai). It works like a model of your own, in the same sandbox, but costs credits. So it starts at priority 50, after what's free.
+
+```sh
+bobs key openrouter    # paste your key; it isn't shown
+bobs card add openrouter --model deepseek/deepseek-v4.1-flash-1214
+bobs card add openrouter careful --model deepseek/deepseek-v4.1-flash-1214 --effort high --providers fireworks/us,together/us
+```
+
+On the board: press `a`, go to the last row, and type `openrouter deepseek/deepseek-v4.1-flash-1214`. Models come and go, so look at [OpenRouter's list](https://openrouter.ai/models) for one that you like.
+
+- **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read, and never in a chat, a card or a project. Models in bobs' sandbox can't see it, and Antigravity isn't allowed to read it. Claude Code and Codex can read what you can, so bobs can't keep it from them.
+- **What a model can take,** its context and whether it sees images, comes from OpenRouter. If its providers differ, the smallest context counts. `--context` sets something else.
+- **Long answers** aren't limited. bobs [watches them](#when-a-model-gets-stuck), as for your own models. `--max-tokens` sets a limit instead.
+- **Costs.** bobs doesn't limit what you spend. Set a limit for the key at OpenRouter. At every step, a model gets the whole chat again, and some have room for a million tokens. With `--context 128000`, bobs shortens long chats earlier. If the line breaks in the middle of an answer, it's asked again, twice at most. `bobs doctor` checks the key and says how much of its limit is left.
+- **Going back to an older bobs:** remove these cards first. One that doesn't know them can't read your cards, and doesn't start.
+
+#### Who gets your work
+
+That's everything the model gets to see: your messages, the files it opens, the project's memory and what you said [about yourself](#about-you).
+
+| | Providers may keep it | and train on it |
+|---|---|---|
+| without an option, or `--keep-nothing` | no, with [one exception](#not-quite-nothing) | no |
+| `--may-keep` | yes | no |
+| `--may-train` | yes | yes |
+
+Some models only run at providers that keep what they're sent. If you pick one, bobs says so, and it's your choice:
+
+```sh
+bobs card add openrouter opus --model anthropic/claude-opus-5.6 --may-keep
+bobs model opus deepseek/deepseek-v4.1-flash-1214 --keep-nothing    # take it back, with a model that works without it
+```
+
+On the board, type the option after the model.
+
+- It counts for this card only, and shows wherever the card does. It stays when you swap the model. A card that's working finishes its turn as it began.
+- bobs passes your choice on, and goes by what OpenRouter says about its providers. If your privacy settings there are stricter, those count: no option here gets around them.
+- With one of these options, the list for swapping shows every model that can call tools. OpenRouter doesn't say beforehand which of them your choice, or your `--providers`, leaves out.
+- **`--providers`** narrows it down further, to the ones you name, as OpenRouter writes them. A name such as `fireworks` includes all of its variants. If no provider is left, bobs says so instead of using another.
+
+##### Not quite nothing
+
+Some providers that count as keeping nothing may still keep your work for a while, any of it, to look for abuse. OpenRouter calls that Safety Retention. Most accounts allow it, unless you choose "ZDR only" in your [privacy settings](https://openrouter.ai/settings/privacy) there. bobs can't do that for you. After that, some models no longer work, such as most of Google's. bobs can't see that setting, so it only shows at the first message. In the list for swapping, models that this can happen to say "may be kept to look for abuse".
 
 ## Roles and priority
 
@@ -109,7 +156,7 @@ Press `e` on a card. Space ticks a role, Left/Right or digits set the priority, 
 | researcher | finds things out | no |
 | reviewer | checks work | no |
 
-Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, Claude Code, Codex and Antigravity at 50.
+Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, all others at 50.
 
 If you take the lead role off a card without giving it to another, nobody does the work you ask for in Everyone until you choose a new lead (`l`).
 
@@ -130,7 +177,7 @@ Helpers do the work in their own chats, so they remember what you discussed ther
 
 - **A card's own chat:** it does what you ask, whatever its role.
 - **Everyone:** all cards answer at once. Those that aren't the lead can only look, and stay quiet if they have nothing to add. Cards also get what was said there as background the next time you write to them.
-- **While a card works,** you can write to it. Your own models read it at their next step, Claude Code, Codex and Antigravity when they finish what they're doing.
+- **While a card works,** you can write to it. Your own models and those at OpenRouter read it at their next step, Claude Code, Codex and Antigravity when they finish what they're doing.
 - **If another agent is working in the project,** the card can only look, and the chat says so.
 - **[NEEDS YOU]** means a card can't go on without an answer. Write it in that chat.
 
@@ -207,7 +254,7 @@ bobs project add ~/code/shop --skills coding,code-review
 
 ## About you
 
-`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code, Codex and Antigravity get it too, so it also goes to Anthropic, OpenAI and Google.
+`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code, Codex, Antigravity and models at OpenRouter get it too, so it also goes to Anthropic, OpenAI, Google, or OpenRouter and its providers.
 
 ## Starting by itself
 
@@ -267,6 +314,7 @@ A job's plan has at most 12 steps. A memory note, and what you say about yoursel
 | | |
 |---|---|
 | `~/.config/bobs/` | cards, projects and what you said about yourself |
+| `~/.config/bobs/openrouter-key` | your OpenRouter key |
 | `~/.local/share/bobs/projects/NAME/events.jsonl` | everything that happened in a project |
 | `~/.local/share/bobs/projects/NAME/jobs/` | its jobs |
 | `.bobs/memory/` in a project | what its agents know |
@@ -284,6 +332,7 @@ In your projects, only the memory is stored, and in this repo only the shared sk
 | A model server isn't found | is it running, on one of the ports above, over `http://` and without a key? Otherwise type its address |
 | "claude isn't installed", but it is | add it with `--program` and the full path |
 | Claude Code, Codex or Antigravity fails | run `claude`, `codex` or `agy` by itself once and sign in |
+| A model at OpenRouter fails | `bobs doctor` says whether the key works. "Out of usage" means that your credits or a limit that you set there are gone |
 | Antigravity "wasn't allowed to do something" | it wanted to go outside its sandbox or the project. It goes on without that, and says in its answer what it couldn't do |
 | "`.agents` is a link" (or `.bobs`, `.agent`, `_agents`, `_agent`) | an agent could swap a link for a folder with its own hooks or notes. Put a real folder there, or let it only look |
 | "`.agents` is locked by another program" | something in the project has locked that folder. `lsof .agents` shows what |

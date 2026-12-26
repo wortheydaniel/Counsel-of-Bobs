@@ -27,7 +27,8 @@ use std::collections::BTreeMap;
 /// `running`, and `Shutdown`, have to stay as they are, because that's how a new version replaces an old one.
 ///
 /// 10: a card without `max_tokens` has no limit on its answers. Before, that meant 8,000, and an older daemon writes it down.
-pub const PROTOCOL: u32 = 10;
+/// 11: a card can be [`CardKind::OpenRouter`].
+pub const PROTOCOL: u32 = 11;
 
 /// The chat with all cards of a project at once. No card can have this name.
 pub const EVERYONE: &str = "everyone";
@@ -170,6 +171,9 @@ pub enum CardKind {
     Codex(Subscription),
     /// Google's Antigravity CLI, on the owner's own plan. It works in its own sandbox.
     Antigravity(Subscription),
+    /// A model at OpenRouter, paid from the owner's credits. Its commands always run in the sandbox. Boxed, as it has more settings
+    /// than the others.
+    OpenRouter(Box<OpenRouter>),
 }
 
 impl Card {
@@ -181,6 +185,8 @@ impl Card {
             CardKind::ClaudeCode(s) => with("Claude Code", s),
             CardKind::Codex(s) => with("Codex", s),
             CardKind::Antigravity(s) => with("Antigravity", s),
+            // Whoever lets providers keep the work should see that wherever the card shows up.
+            CardKind::OpenRouter(s) => format!("OpenRouter, {}{}", s.model, s.data.about()),
         }
     }
 }
@@ -193,6 +199,19 @@ impl CardKind {
             CardKind::ClaudeCode(s) => CardKind::ClaudeCode(own(s)),
             CardKind::Codex(s) => CardKind::Codex(own(s)),
             CardKind::Antigravity(s) => CardKind::Antigravity(own(s)),
+            // What another model can take is filled in again, as for a new card.
+            CardKind::OpenRouter(s) => {
+                let context = offer.context.unwrap_or(0);
+                // As long as the context isn't known, a limit can't be fitted to it.
+                let fit = |most: u64| if context == 0 { most } else { most.min(context / 2) };
+                CardKind::OpenRouter(Box::new(OpenRouter {
+                    model: offer.model.clone().ok_or("say which model")?,
+                    context,
+                    vision: false,
+                    max_tokens: s.max_tokens.map(fit),
+                    ..(**s).clone()
+                }))
+            }
             CardKind::ModelServer(old) => {
                 let url = offer.url.as_deref().unwrap_or(&old.url);
                 let model = offer.model.clone().ok_or("say which model")?;
@@ -215,6 +234,70 @@ pub struct Subscription {
     /// Where the program is, if it isn't in one of the usual places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+}
+
+/// A model at OpenRouter. The key isn't in here: it's the owner's, and it's kept apart from the cards.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenRouter {
+    /// Its name there, such as `deepseek/deepseek-v4.1-flash-1214`.
+    pub model: String,
+    /// Tokens it can take. Without it, what OpenRouter says is filled in when the card is added.
+    #[serde(default)]
+    pub context: u64,
+    #[serde(default)]
+    pub vision: bool,
+    /// The longest single answer, as for a [`ModelServer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// What providers may do with the work.
+    #[serde(default, skip_serializing_if = "Data::is_default")]
+    pub data: Data,
+    /// The only providers that may run it, by OpenRouter's names. Without any, all that `data` allows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// How hard it thinks, such as `high`. Without it, the model's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Where `curl` is, if it isn't in one of the usual places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+}
+
+/// What a provider at OpenRouter may do with the work it gets. Each one allows what the ones before it do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Data {
+    /// Only providers get it that OpenRouter counts as keeping nothing.
+    #[default]
+    KeepNothing,
+    /// They may keep it, but not train on it.
+    MayKeep,
+    MayTrain,
+}
+
+impl Data {
+    /// By the name of its option, without the dashes.
+    pub fn parse(option: &str) -> Option<Self> {
+        match option {
+            "keep-nothing" => Some(Data::KeepNothing),
+            "may-keep" => Some(Data::MayKeep),
+            "may-train" => Some(Data::MayTrain),
+            _ => None,
+        }
+    }
+
+    /// For people, after the name of the model. The default needs no words.
+    pub fn about(self) -> &'static str {
+        match self {
+            Data::KeepNothing => "",
+            Data::MayKeep => " (may keep your work)",
+            Data::MayTrain => " (may keep your work and train on it)",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Data::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -251,12 +334,16 @@ impl ModelServer {
         Ok(ModelServer { url: url.into(), model: found.model.clone(), context, vision: false, max_tokens: None })
     }
 
-    /// A name for its card: `qwen` for `Qwen/qwen3.5-122b`.
     pub fn short_name(&self) -> String {
-        let last = self.model.rsplit('/').next().unwrap_or_default().to_lowercase();
-        let name: String = last.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(char::is_ascii_lowercase).take(32).collect();
-        if name.is_empty() { "model".into() } else { name }
+        short_name(&self.model)
     }
+}
+
+/// A name for a model's card: `qwen` for `Qwen/qwen3.5-122b`.
+pub fn short_name(model: &str) -> String {
+    let last = model.rsplit('/').next().unwrap_or_default().to_lowercase();
+    let name: String = last.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(char::is_ascii_lowercase).take(32).collect();
+    if name.is_empty() { "model".into() } else { name }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -654,6 +741,48 @@ mod tests {
         let CardKind::ModelServer(server) = &card.kind else { panic!("{card:?}") };
         assert_eq!((server.max_tokens, server.vision), (None, false));
         assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
+        let card: Card = json::from_str(r#"{"name":"llama","kind":"open_router","model":"acme/llama-9b"}"#).unwrap();
+        assert_eq!(card.runs_on(), "OpenRouter, acme/llama-9b");
+        assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
+    }
+
+    #[test]
+    fn another_model_at_openrouter_keeps_what_the_owner_chose() {
+        let providers = vec!["acme/us".to_string()];
+        let settings =
+            OpenRouter { model: "acme/llama-9b".into(), context: 9_000, vision: true, max_tokens: Some(4_000), ..OpenRouter::default() };
+        let old = CardKind::OpenRouter(Box::new(OpenRouter { providers: providers.clone(), effort: Some("high".into()), ..settings }));
+        let swap = |context| {
+            let offer = ModelOffer { model: Some("acme/tiny".into()), context, ..ModelOffer::default() };
+            let CardKind::OpenRouter(new) = old.with_model(&offer).unwrap() else { panic!() };
+            new
+        };
+        let new = swap(None);
+        // Who may see the work must never change by itself. What the model can take is open again.
+        assert_eq!((new.model.as_str(), new.providers, new.effort.as_deref()), ("acme/tiny", providers, Some("high")));
+        assert_eq!((new.context, new.vision, new.max_tokens), (0, false, Some(4_000)));
+        let new = swap(Some(6_000));
+        assert_eq!((new.context, new.max_tokens), (6_000, Some(3_000)));
+        assert!(old.with_model(&ModelOffer::default()).is_err(), "it has no default model");
+    }
+
+    #[test]
+    fn what_providers_may_do_is_private_unless_the_owner_says_otherwise() {
+        let read = |more: &str| {
+            let card: Card = json::from_str(&format!(r#"{{"name":"llama","kind":"open_router","model":"acme/llama-9b"{more}}}"#)).unwrap();
+            assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
+            card
+        };
+        assert_eq!(read("").runs_on(), "OpenRouter, acme/llama-9b");
+        assert!(!json::to_string(&read("")).unwrap().contains("data"));
+        let open = read(r#","data":"may_keep""#);
+        assert_eq!(open.runs_on(), "OpenRouter, acme/llama-9b (may keep your work)");
+        // Another model doesn't change it, in either direction.
+        let offer = ModelOffer { model: Some("acme/tiny".into()), ..ModelOffer::default() };
+        for (card, want) in [(open, Data::MayKeep), (read(""), Data::KeepNothing)] {
+            assert!(matches!(card.kind.with_model(&offer).unwrap(), CardKind::OpenRouter(s) if s.data == want));
+        }
+        assert_eq!(["may-train", "may-keep", "keep"].map(Data::parse), [Some(Data::MayTrain), Some(Data::MayKeep), None]);
     }
 
     #[test]

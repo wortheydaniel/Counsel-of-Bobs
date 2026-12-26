@@ -698,6 +698,147 @@ fn nothing_is_left_of_an_agent_after_the_daemon_was_killed() {
     assert_eq!(ticks(), after);
 }
 
+/// `curl`, as a script that knows one model at OpenRouter. What it's asked, it keeps next to itself.
+const CURL: &str = r#"#!/bin/sh
+cat > "$0.input"
+cat "$3" > "$0.key"
+printf 'HTTP/2 200 \r\n\r\n'
+case "$*" in
+  */endpoints/zdr*) echo '{"data":[{"model_id":"acme/llama-9b","tag":"acme","context_length":64000,"supported_parameters":["tools"]},
+     {"model_id":"acme/tiny","tag":"acme","context_length":16000,"supported_parameters":["tools"]}]}' ;;
+  */endpoints*) echo '{"data":{"endpoints":[{"tag":"keeper","context_length":32000,"supported_parameters":["tools"]}]}}' ;;
+  */v1/models*) echo '{"data":[{"id":"acme/llama-9b","name":"Llama"},{"id":"acme/tiny","name":"Tiny"},{"id":"acme/keeps","name":"Keeps"}]}' ;;
+  */key*) echo '{"data":{"limit_remaining":4.5}}' ;;
+  *) if grep -q '"role":"tool"' "$0.input"; then say='"content":"All done."'; why=stop
+     else say='"tool_calls":[{"index":0,"function":{"name":"run_shell","arguments":"{\"command\":\"cat src/a; cat ../home/config/openrouter-key; echo made > src/b\"}"}}]'; why=tool_calls; fi
+     printf 'data: {"choices":[{"delta":{%s},"finish_reason":"%s"}]}\n\ndata: [DONE]\n' "$say" "$why" ;;
+esac
+"#;
+
+#[test]
+fn a_model_at_openrouter_works_in_the_sandbox() {
+    let f = Fixture::with(|_, _, to| say(to, "ok"));
+    let (curl, home) = (f.top.join("curl"), f.top.join("home"));
+    fs::write(&curl, CURL).unwrap();
+    fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(f.top.join("shop/src/a"), "from the project").unwrap();
+    let add = ["card", "add", "openrouter", "--model", "acme/llama-9b", "--program", curl.to_str().unwrap()];
+
+    // The key first, and never in the command itself. Put together here, so that this file has nothing that looks like one.
+    assert!(f.fails(&add).contains("bobs key openrouter"));
+    let key = format!("sk-or-v1-{}", "0a1b".repeat(16));
+    assert!(f.fails(&["key", "openrouter", &key]).contains("don't put the key in the command"));
+    assert!(typed(f.command(&["key", "openrouter"]), &format!("{key}\n")).contains("Saved"));
+    let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(home.join("config/openrouter-key")).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+
+    f.ok(&add);
+    assert!(f.ok(&["cards"]).contains("llama  OpenRouter, acme/llama-9b, 64000 tokens of context"));
+    // It costs money, so it doesn't go before what's free.
+    assert!(f.ok(&["roles"]).contains("llama  worker  priority 50"));
+    let shown = f.ok(&["send", "llama", "do it"]);
+    assert!(shown.contains("from the project") && shown.contains("All done."), "{shown}");
+    assert!(shown.contains("openrouter-key: No such file") && !shown.contains("Bearer"), "it can't see the key: {shown}");
+    assert_eq!(fs::read_to_string(f.top.join("shop/src/b")).unwrap(), "made\n");
+    assert!(fs::read_to_string(f.top.join("curl.key")).unwrap().contains(&key));
+    assert!(f.ok(&["doctor"]).contains("llama: ok, $4.50 left"));
+    for file in ["config/cards.json", "data/projects/shop/events.jsonl", "data/projects/shop/conversations/llama.json"] {
+        assert!(!fs::read_to_string(home.join(file)).unwrap().contains(&key), "{file} has the key in it");
+    }
+
+    // Another model, with its own context. The chat goes on.
+    let list = f.ok(&["model", "llama"]);
+    assert!(list.contains("  acme/tiny  Tiny") && !list.contains("keeps"), "{list}");
+    assert!(f.fails(&["model", "llama", "acme/keeps"]).contains("without keeping what it's sent"));
+    assert!(f.ok(&["model", "llama", "acme/tiny"]).contains("llama now runs on OpenRouter, acme/tiny"));
+    assert!(f.ok(&["cards"]).contains("llama  OpenRouter, acme/tiny, 16000 tokens of context"));
+    assert!(f.ok(&["send", "llama", "go on"]).contains("All done."));
+    let asked = fs::read_to_string(f.top.join("curl.input")).unwrap();
+    assert!(asked.contains("acme/tiny") && asked.contains("do it") && !asked.contains("max_tokens"), "{asked}");
+
+    f.ok(&["key", "openrouter", "--clear"]);
+    assert!(f.fails(&["send", "llama", "again"]).contains("bobs key openrouter"));
+}
+
+/// A card's script in the place of `curl`, and a saved key.
+fn at_openrouter(f: &Fixture, script: &str) -> String {
+    let curl = f.top.join("curl");
+    fs::write(&curl, script).unwrap();
+    fs::set_permissions(&curl, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    typed(f.command(&["key", "openrouter"]), &format!("sk-or-v1-{}\n", "0a1b".repeat(16)));
+    curl.to_str().unwrap().into()
+}
+
+#[test]
+fn what_the_owner_chose_for_a_card_at_openrouter_stays_and_shows() {
+    let f = Fixture::with(|_, _, to| say(to, "ok"));
+    let curl = at_openrouter(&f, CURL);
+    let add = |more: &[&'static str]| [&["card", "add", "openrouter", "--program", &curl], more].concat();
+    let cards = || f.ok(&["cards"]);
+    f.ok(&add(&["--model", "acme/llama-9b", "--providers", " Acme/, ", "--effort", "high", "--max-tokens", "30000"]));
+    assert!(
+        cards()
+            .contains("llama  OpenRouter, acme/llama-9b, 64000 tokens of context, answers cut off at 30000, only from acme, effort high")
+    );
+    f.ok(&["model", "llama", "acme/tiny", "--context", "12000"]);
+    assert!(
+        cards().contains("llama  OpenRouter, acme/tiny, 12000 tokens of context, answers cut off at 6000, only from acme, effort high")
+    );
+
+    // Providers that keep the work only get it when the owner says so, for this card.
+    let keeps = ["--model", "acme/keeps"];
+    assert!(f.fails(&add(&keeps)).contains("add --may-keep"));
+    assert!(f.ok(&add(&[&keeps[..], &["--may-keep"]].concat())).contains("added keeps: OpenRouter, acme/keeps (may keep your work)"));
+    let provider = |card: &str| {
+        f.ok(&["send", card, "go"]);
+        let asked: Value = json::from_str(&fs::read_to_string(f.top.join("curl.input")).unwrap()).unwrap();
+        asked["provider"].clone()
+    };
+    assert_eq!(provider("keeps"), json::json!({"data_collection": "deny"}));
+    assert_eq!(provider("llama"), json::json!({"data_collection": "deny", "zdr": true, "only": ["acme"]}));
+    // It's taken back the same way, and then the model has to fit again.
+    assert!(f.fails(&["model", "keeps", "acme/keeps", "--keep-nothing"]).contains("without keeping what it's sent"));
+    f.ok(&["model", "keeps", "acme/tiny", "--keep-nothing"]);
+    assert_eq!(provider("keeps"), json::json!({"data_collection": "deny", "zdr": true}));
+
+    // Nothing that says who may see the work is ignored.
+    for wrong in [
+        &["card", "add", "codex", "--providers", "acme"][..],
+        &["card", "add", "codex", "--may-keep"],
+        &["model", "qwen", "pretend", "--may-keep"],
+        &["model", "llama", "--may-keep"],
+        &add(&["--model", "acme/tiny", "--providers", ","]),
+        &add(&["--model", "acme/tiny", "--may-keep", "--may-train"]),
+    ] {
+        f.fails(wrong);
+    }
+    // A name that's taken is noticed before OpenRouter is asked.
+    fs::remove_file(f.top.join("curl.input")).unwrap();
+    assert!(f.fails(&add(&["llama", "--model", "acme/tiny"])).contains("already a card called llama"));
+    assert!(!f.top.join("curl.input").exists());
+}
+
+#[test]
+fn curl_ends_when_the_daemon_is_killed() {
+    let f = Fixture::with(|_, _, to| say(to, "ok"));
+    let ask = CURL.replace("  *) if grep", "  *) echo $$ > \"$0.pid\"; exec sleep 30; if grep");
+    let curl = at_openrouter(&f, &ask);
+    f.ok(&["card", "add", "openrouter", "--model", "acme/llama-9b", "--program", &curl]);
+    f.ok(&["send", "llama", "--detach", "go"]);
+    let (end, pid) = (Instant::now() + Duration::from_secs(5), f.top.join("curl.pid"));
+    while fs::read_to_string(&pid).unwrap_or_default().is_empty() {
+        assert!(Instant::now() < end, "it never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid = fs::read_to_string(&pid).unwrap();
+    assert!(Command::new("kill").args(["-9", &daemon_of(&f).to_string()]).status().unwrap().success());
+    let gone = || fs::read_to_string(format!("/proc/{}/stat", pid.trim())).map_or(true, |s| s.contains(") Z "));
+    while !gone() {
+        assert!(Instant::now() < end, "it's still asking, and that costs money");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Run a command and type this.
 fn typed(mut command: Command, input: &str) -> String {
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
@@ -873,4 +1014,66 @@ echo '{"type":"result","subtype":"success","result":"done"}'
     f.ok(&["model", "qwen", "pretend", "--context", "16000", "--vision"]);
     assert!(f.ok(&["cards"]).contains("16000 tokens"));
     assert!(f.fails(&["model", "nobody"]).contains("no card called nobody"));
+}
+
+#[test]
+fn a_saved_key_replaces_a_link_and_is_only_for_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::with(|_, _, to| say(to, "ok"));
+    let home = f.top.join("home");
+    fs::create_dir_all(home.join("config")).unwrap();
+    let target = home.join("config/not-the-key");
+    fs::write(&target, "keep me").unwrap();
+    std::os::unix::fs::symlink(&target, home.join("config/openrouter-key")).unwrap();
+    let key = format!("sk-or-v1-{}", "0a1b".repeat(16));
+    typed(f.command(&["key", "openrouter"]), &format!("{key}\n"));
+    let file = home.join("config/openrouter-key");
+    assert!(!fs::symlink_metadata(&file).unwrap().file_type().is_symlink(), "the link is still there");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "keep me", "it wrote through the link");
+    assert_eq!(fs::read_to_string(&file).unwrap(), format!("header = \"Authorization: Bearer {key}\"\n"));
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    // Saving again over the file keeps it 0600, and no temporary copy stays behind.
+    typed(f.command(&["key", "openrouter"]), &format!("{key}\n"));
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let left: Vec<String> = fs::read_dir(home.join("config"))
+        .unwrap()
+        .filter_map(|e| Some(e.ok()?.file_name().to_string_lossy().into_owned()))
+        .filter(|name| name.starts_with(".tmp-"))
+        .collect();
+    assert!(left.is_empty(), "a temporary copy of the key stayed behind: {left:?}");
+    // doctor fails if the sandbox can see paths.config, which is where the key lives.
+    f.ok(&["doctor"]);
+}
+
+#[test]
+fn a_key_in_a_command_never_comes_back_out() {
+    let f = Fixture::with(|_, _, to| say(to, "ok"));
+    let key = format!("sk-or-v1-{}", "0a1b".repeat(16));
+    for start in [&["key", "openrouter"][..], &["key", "openrouter", "--clear"], &["key"], &["keys", "openrouter"], &[]] {
+        let arguments = [start, &[&key]].concat();
+        let said = f.fails(&arguments);
+        assert!(!said.contains(&key), "{arguments:?} printed the key: {said}");
+    }
+}
+
+#[test]
+fn the_hint_for_a_python_card_at_openrouter_keeps_its_settings() {
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    let old = f.top.join("old");
+    fs::create_dir_all(old.join("cards")).unwrap();
+    fs::write(
+        old.join("cards/or.json"),
+        r#"{"harness": "openai_api", "url": "https://openrouter.ai/api/v1", "model": "qwen/qwen3.5-122b",
+            "context": 40000, "vision": true, "max_tokens": 4000}"#,
+    )
+    .unwrap();
+    let shown = typed(f.command(&["import", old.to_str().unwrap()]), "");
+    assert!(shown.contains("or: not brought over"), "{shown}");
+    assert!(shown.contains("bobs key openrouter"), "{shown}");
+    assert!(shown.contains("bobs card add openrouter or --model qwen/qwen3.5-122b"), "{shown}");
+    // What the old card had should be in the hint too.
+    assert!(
+        shown.contains("--max-tokens 4000") && shown.contains("--vision") && shown.contains("--context 40000"),
+        "the hint drops what the old card had:\n{shown}"
+    );
 }

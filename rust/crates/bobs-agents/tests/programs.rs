@@ -4,7 +4,7 @@ use bobs_agents::{Antigravity, Claude, Codex, End, Host, Turn, models};
 use bobs_proto::{CardKind, EndState, ModelOffer, Stop, Subscription, What};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -67,7 +67,8 @@ impl Fixture {
     }
 
     fn antigravity(&self, turn: &Turn, session: Option<&str>) -> End {
-        Antigravity { settings: &self.settings, project: &self.top, time: Duration::from_secs(20) }.run(turn, session, self, &self.stop)
+        let (settings, key) = (&self.settings, Path::new("/data/key"));
+        Antigravity { settings, project: &self.top, key, time: Duration::from_secs(20) }.run(turn, session, self, &self.stop)
     }
 
     fn file(&self, name: &str) -> String {
@@ -273,6 +274,7 @@ fn antigravity_gets_limits_that_fit_the_turn() {
         assert_eq!(has("allow", "write_file(/data/new)"), changes);
         assert!(has("deny", "write_file(/data/skills)") && has("deny", "command(sudo)") && !has("allow", "write_file(/)"));
         assert!(has("deny", &format!("read_file({}/.ssh)", std::env::home_dir().unwrap().display())));
+        assert!(has("deny", "read_file(/data/key)"));
     }
 }
 
@@ -403,4 +405,24 @@ fn agents_say_which_models_they_have() {
     assert_eq!(found[1..], [offer(Some("gem-high"), "Gem (High)", ""), offer(Some("gem-low"), "Gem (Low)", "")]);
     let (found, ..) = ask("echo 'please sign in' >&2; exit 1", CardKind::Antigravity);
     assert!(found.unwrap_err().contains("please sign in"));
+}
+
+#[test]
+fn antigravity_cant_read_the_key_behind_a_link() {
+    let f = Fixture::new(AGY);
+    let (real, link) = (f.top.canonicalize().unwrap().join("real"), f.top.join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let key = link.join("key");
+    // The owner may save one while it works, so it counts before it's there.
+    for there in [false, true] {
+        if there {
+            fs::write(&key, "k").unwrap();
+        }
+        Antigravity { settings: &f.settings, project: &f.top, key: &key, time: Duration::from_secs(20) }.run(&work(), None, &f, &f.stop);
+        let args = f.file("args");
+        for path in [&key, &real.join("key")] {
+            assert!(args.contains(&format!("\"read_file({})\"", path.display())), "{there} {}", path.display());
+        }
+    }
 }

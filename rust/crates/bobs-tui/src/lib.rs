@@ -17,8 +17,10 @@ mod term;
 mod text;
 mod view;
 
+pub use term::ask_hidden;
+
 use app::{App, Do, Msg};
-use bobs_proto::{Reply, Request};
+use bobs_proto::{Card, CardKind, Reply, Request};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -76,11 +78,7 @@ pub fn run(daemon: Arc<dyn Daemon>, project: Option<String>, folder: Option<Stri
                     let tell = tell.clone();
                     thread::spawn(move || drop(tell.send(Msg::Pasted(clipboard::read(selected)))));
                 }
-                // This one can take a moment, and nothing else should wait for it.
-                Do::Ask(
-                    request @ (Request::Discover | Request::OfferSkills { .. } | Request::CardModels { .. } | Request::Models { .. }),
-                    purpose,
-                ) => {
+                Do::Ask(request, purpose) if takes_a_moment(&request) => {
                     let (daemon, tell) = (daemon.clone(), tell.clone());
                     thread::spawn(move || drop(tell.send(Msg::Answer(purpose, daemon.ask(&request)))));
                 }
@@ -112,6 +110,20 @@ pub fn run(daemon: Arc<dyn Daemon>, project: Option<String>, folder: Option<Stri
             message = if start.elapsed() < Duration::from_millis(8) { messages.try_recv().ok() } else { None };
         }
     }
+}
+
+/// Whether nothing else should wait for the answer, such as stopping an agent. The others are done in the order they're asked:
+/// the first card that's added leads, for example.
+fn takes_a_moment(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Discover
+            | Request::OfferSkills { .. }
+            | Request::CardModels { .. }
+            | Request::Models { .. }
+            | Request::AddCard { card: Card { kind: CardKind::OpenRouter(_), .. } }
+            | Request::ChangeCard { kind: CardKind::OpenRouter(_), .. }
+    )
 }
 
 fn overviews(daemon: &dyn Daemon, tell: &Sender<Msg>, process: &AtomicU32) {
@@ -155,5 +167,23 @@ fn events(daemon: &dyn Daemon, tell: &Sender<Msg>, project: &str, mine: u64, cur
             }
         }
         thread::sleep(RETRY);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bobs_proto::Subscription;
+
+    #[test]
+    fn nothing_waits_for_the_internet() {
+        let slow = CardKind::OpenRouter(Box::default());
+        let quick = CardKind::Codex(Subscription::default());
+        for (kind, own) in [(slow, true), (quick, false)] {
+            let card = Card { name: "a".into(), lead: false, kind: kind.clone() };
+            assert_eq!(takes_a_moment(&Request::AddCard { card }), own);
+            assert_eq!(takes_a_moment(&Request::ChangeCard { card: "a".into(), kind }), own);
+        }
+        assert!(!takes_a_moment(&Request::Stop { project: "p".into(), card: None }));
     }
 }

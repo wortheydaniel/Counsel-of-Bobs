@@ -1,6 +1,6 @@
 # bobs
 
-A board in your terminal for AI agents that work on your projects: models on your own hardware, Claude Code, Codex and Google's Antigravity. They work side by side, hand work to each other, and you see live what each one does.
+A board in your terminal for AI agents that work on your projects: models on your own hardware or at OpenRouter, Claude Code, Codex and Google's Antigravity. They work side by side, hand work to each other, and you see live what each one does.
 
 It replaces the Python version. If you used that one, [move over](../README.md#if-you-used-the-python-version) first.
 
@@ -39,6 +39,7 @@ If `bobs` isn't found after that, the installer says what to add to your `PATH`.
 | Claude Code | `claude` installed and signed in |
 | Codex | `codex` installed and signed in. The one inside the ChatGPT desktop app is found too |
 | Antigravity | Google's Antigravity CLI: `agy` installed and signed in. Run `agy` once by itself to sign in |
+| A model at OpenRouter | `curl`, which most systems have, and [your key](docs/USING.md#openrouter). It costs credits, so give the key a limit there |
 
 On Ubuntu, the sandbox may not start, because Ubuntu limits what bubblewrap needs (`doctor` then says it can't start). Our automatic checks turn that limit off with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. It's a protection for your whole computer, so decide for yourself whether you want that.
 
@@ -74,7 +75,7 @@ The first card you add is the lead. `q` closes the board and the work goes on; `
 - **Skills that all agents share**, in every project (`s`). Agents pick the ones that fit, and can make new ones, which you read and approve. You choose which are on when you start a project.
 - **Live activity** (`p`). What each agent is doing, its commands and their output as they run, and tokens per second.
 - **Safe side by side.** Only one agent changes a project at a time. Others can look and answer meanwhile.
-- **A sandbox for your own models.** They can change the project and nothing else.
+- **A sandbox for your own models and those at OpenRouter.** They can change the project and nothing else.
 - **Work goes on without the board**, and the history survives a crash.
 - **All of it from the command line** too: `bobs send qwen "Fix the failing test"`.
 
@@ -85,23 +86,24 @@ What each kind of agent can reach:
 | Agent | Can change | Can read |
 |---|---|---|
 | Your own model | its project | its project, `.env` files too, and installed programs. Not the rest of your home folder. It has internet |
+| A model at OpenRouter | the same as your own model, in the same sandbox | the same |
 | Codex | its project, in Codex's own sandbox | what Codex allows |
 | Antigravity | its project, in its own sandbox, plus temporary files and caches. It can't change anything in `.git`, so it can't stage or commit | what you can, except places with keys and logins, such as `~/.ssh` and `~/.aws`. Its commands have no internet, but it can search the web |
 | Claude Code | **whatever you can: it isn't in a sandbox** | whatever you can |
 
 - Agents run commands and change files without asking first.
-- Claude Code, Codex and Antigravity use your own accounts, and send what they work on to those companies. Your own models don't.
+- Claude Code, Codex and Antigravity use your own accounts, and send what they work on to those companies. A model at OpenRouter sends it to OpenRouter and the provider that runs the model. You choose [what providers may do with it](docs/USING.md#who-gets-your-work). If you don't, it only goes to those that OpenRouter counts as keeping nothing. Your own models don't.
 - Google [allows other programs to run `agy`](https://antigravity.google/docs/faq), but not to use its login themselves or to share an account. bobs only starts `agy`. Terms change, so look at them now and then.
 - A skill steers every agent that reads it, and Claude Code runs a skill's scripts with your permissions. So read one before you approve it. Skills are stored in `skills/` in this repo: **once you push it, anyone who can see the repo can read them**.
 - What agents remember goes to every agent in that project, Claude Code too. A model of your own could pick up something bad from the internet and write it there, so look at the memory (`m`) now and then.
-- Git hooks and settings are protected from Antigravity and your own models in repos that exist when a run starts. You get a note if your own model makes a new repo, but not if Antigravity does.
-- Antigravity starts the hooks and servers that it finds in a project's `.agents`, `.agent`, `_agents` and `_agent`, and those aren't in its sandbox. So neither it nor your own models can write there, or in the project's memory (`.bobs`). bobs doesn't stop Codex and Claude Code from doing that. If hooks of yours run a script from somewhere else in the project, they can still change that script.
-- Those five folders are always there while Antigravity or a model of your own works in a project. The ones that bobs made go away after that if they're empty. So a tool that wants an empty folder can't use a new project's own folder then, and an agent that switches to another git branch can't update what's in them.
+- Git hooks and settings are protected from Antigravity, your own models and those at OpenRouter in repos that exist when a run starts. You get a note if a model in bobs' sandbox makes a new repo, but not if Antigravity does.
+- Antigravity starts the hooks and servers that it finds in a project's `.agents`, `.agent`, `_agents` and `_agent`, and those aren't in its sandbox. So neither it nor a model in bobs' sandbox can write there, or in the project's memory (`.bobs`). bobs doesn't stop Codex and Claude Code from doing that. If hooks of yours run a script from somewhere else in the project, they can still change that script.
+- Those five folders are always there while Antigravity or a model in bobs' sandbox works in a project. The ones that bobs made go away after that if they're empty. So a tool that wants an empty folder can't use a new project's own folder then, and an agent that switches to another git branch can't update what's in them.
 
 ## Not there yet
 
 - Sharing models with other people.
-- Model servers and paid APIs that need a key or `https://`.
+- Model servers and paid APIs that need a key or `https://`, other than OpenRouter.
 - Other command-line agents.
 - Linux only, because of the sandbox.
 
@@ -119,7 +121,7 @@ Codex sends whole messages, so its text doesn't appear word by word. Claude Code
 | `bobs` | the program: commands, the daemon's socket, `doctor`, `service` and `import` |
 | `bobs-tui` | the board. It only talks to the daemon |
 | `bobs-engine` | projects, cards, chats, jobs, handing out work, and the prompts |
-| `bobs-agents` | runs the agents: our own loop for model servers, Claude Code, Codex and Antigravity |
+| `bobs-agents` | runs the agents: our own loop for models on a server or at OpenRouter, Claude Code, Codex and Antigravity |
 | `bobs-models` | streams answers from model servers |
 | `bobs-http` | a small HTTP client and server |
 | `bobs-sandbox` | runs commands in bubblewrap |

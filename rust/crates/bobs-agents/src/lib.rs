@@ -1,5 +1,5 @@
-//! The agents themselves: [`NativeLoop`] for models that are just a server, and [`Claude`], [`Codex`] and
-//! [`Antigravity`] for the command-line agents that are signed in to the owner's account.
+//! The agents themselves: [`NativeLoop`] for models that only answer, which are a server or [`OpenRouter`], and [`Claude`],
+//! [`Codex`] and [`Antigravity`] for the command-line agents that are signed in to the owner's account.
 
 mod antigravity;
 mod claude;
@@ -7,6 +7,7 @@ mod codex;
 mod history;
 mod models;
 mod native;
+mod openrouter;
 mod program;
 mod tools;
 mod utf8;
@@ -17,6 +18,7 @@ pub use claude::Claude;
 pub use codex::Codex;
 pub use models::models;
 pub use native::{NativeLoop, Settings};
+pub use openrouter::{OpenRouter, key_file};
 pub use program::{end_leftovers, find};
 
 use bobs_models::Message;

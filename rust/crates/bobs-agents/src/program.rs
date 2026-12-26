@@ -101,14 +101,7 @@ pub fn run_lines(
         }
     }
     command.env(RUN, mark).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
-    // SAFETY: the closure only makes one system call, which is allowed between fork and exec, and touches no memory.
-    unsafe {
-        command.pre_exec(|| {
-            // If the daemon dies, nobody watches this any more, so it should end too.
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
+    ends_with_us(&mut command);
     let mut child = Group(command.spawn()?);
     let (stdin, input) = (child.0.stdin.take(), input.to_string());
     thread::spawn(move || stdin.map(|mut to| to.write_all(input.as_bytes())));
@@ -157,7 +150,20 @@ pub fn run_lines(
     Ok(Done { finish, errors })
 }
 
-fn wait_a_little(thread: thread::JoinHandle<String>) -> String {
+/// If the daemon dies, nobody watches this program any more, so it should end too. That goes for the thread that starts it as
+/// well, so that has to be one that waits for it.
+pub fn ends_with_us(command: &mut Command) {
+    // SAFETY: the closure only makes one system call, which is allowed between fork and exec, and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+}
+
+/// What a thread that reads a program's errors has got. Something the program left running can keep it from ending.
+pub fn wait_a_little(thread: thread::JoinHandle<String>) -> String {
     let end = Instant::now() + Duration::from_millis(500);
     while !thread.is_finished() && Instant::now() < end {
         thread::sleep(Duration::from_millis(5));
