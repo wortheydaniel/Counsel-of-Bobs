@@ -79,7 +79,7 @@ The **SYSTEM** line at the top shows how busy the computer is:
 
 Cards are shared by all projects. A new one is switched on everywhere until you switch it off.
 
-You can also ask an agent in a project. The lead does that in the Everyone chat. Claude Code does it for you with the commands below, because it works with your rights. The others can't, and tell you the key.
+You can also ask a card in its own chat, or the lead in the Everyone chat. Claude Code works with your rights, so it does it for you with the commands below, unless another agent is changing the project just then. The others tell you the key.
 
 When you start a project or press `a`, bobs looks for `claude`, `codex`, `agy` (Antigravity), and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
 
@@ -92,7 +92,7 @@ bobs card add http://127.0.0.1:1234/v1 gemma --model gemma-4 --context 32768 --v
 bobs card add claude opus --model opus
 bobs card add codex --program ~/tools/codex
 bobs card add antigravity --model gemini-4-carbon-high
-bobs card off gemma    # in this project; `on` switches it on again
+bobs card off gemma    # in this folder's project, or with --project; `on` switches it on again
 ```
 
 `--vision` lets a model look at images in the project. `--max-tokens` limits how long a single answer can get: see [below](#when-a-model-gets-stuck).

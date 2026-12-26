@@ -69,13 +69,14 @@ pub fn about(me: &Member, project: &Project, team: &[Member], everyone: bool, ch
 /// Where an agent is. Without this, "add another agent" is work with files to it.
 fn board(kind: &CardKind, changes: bool) -> String {
     let how = match kind {
-        // It has the owner's own rights, so it can do what they ask. The others can't reach the board.
+        // It has the owner's own rights, so it can do what they ask. The others only have the project.
         CardKind::ClaudeCode(_) if changes => {
             "Do it with the `bobs` command, such as `bobs card add`; `bobs help` shows how. Never do it unasked."
         }
         _ => {
-            "You can't do that, but they can, on the board: `a` adds a card, which works here right away, and `o` switches the selected \
-             card off in this project, or on again. The other keys are at the bottom of the board. Only tell them what they need for this."
+            "That's for them to do, on the board: `a` adds a card, which works here right away. For the selected card, `o` switches it off \
+             in this project, or on again, and `r` removes it from all projects. The bar at the bottom of the board has more. Only tell \
+             them what they need for this."
         }
     };
     format!(
@@ -142,9 +143,9 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
            that only if the owner asks for it or there's no card yet that can do the work.\n\
          - If they ask which agents or models they could add, answer that yourself: name the ones listed below. Nobody has to look for \
            them, so it's not work for FIRST.\n\
-         - If one that they want isn't listed, say so, and never take another one in its place. They can add it themselves. A model at \
-           OpenRouter: `bobs key openrouter`, unless they've saved their key, and then `bobs card add openrouter NAME --model MODEL`. \
-           One on another server: `bobs card add ADDRESS NAME --model MODEL`.\n\
+         - If one that they want isn't listed, say so, and never take another one in its place. They can add it themselves, with the name \
+           they like. A model at OpenRouter: `bobs card add openrouter NAME --model MODEL`, and before that `bobs key openrouter` if they \
+           haven't saved their key. One on another server: `bobs card add ADDRESS NAME --model MODEL`.\n\
          - Leave these lines out while you still have a question. Use only what's listed below.\n\n\
          Nothing is set up until bobs says so, so \
          never say that it's done. bobs asks your owner for a yes by itself if a new project's folder has files in it, if a card would be \
@@ -176,7 +177,7 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
         out += &format!("\nWhat a new card could run on:\n- {}\n", new.join("\n- "));
     }
     if new.iter().any(|on| on.ends_with(CONTEXT)) {
-        out += "For one with CONTEXT, ask your owner how many tokens of context its server loaded it with, and write that number there.\n";
+        out += "If they want one with CONTEXT, ask how many tokens of context its server loaded it with, and end its ADD line with that number.\n";
     }
     out += "\nThe skills:\n";
     let approved: Vec<_> = skills.iter().filter(|s| s.waiting.is_none()).collect();
@@ -459,7 +460,7 @@ mod tests {
         let model = |model: &str, context| Found::Model { url: "http://x/v1".into(), offered: Offered { model: model.into(), context } };
         let (says, silent) = (told(&[model("a", Some(9000))]), told(&[model("a", Some(9000)), model("b", None)]));
         assert!(says.contains("- http://x/v1 a\n") && !says.contains("CONTEXT"), "{says}");
-        assert!(silent.contains("- http://x/v1 a\n- http://x/v1 b CONTEXT\nFor one with CONTEXT, ask your owner"), "{silent}");
+        assert!(silent.contains("- http://x/v1 a\n- http://x/v1 b CONTEXT\nIf they want one with CONTEXT, ask"), "{silent}");
     }
 
     #[test]
@@ -489,7 +490,7 @@ mod tests {
             assert!(text.contains(knows) && text.contains(keys) && !text.contains(command), "{text}");
         }
         // With everyone there, only the lead does what's asked for.
-        assert!(about(&team[0], &project, &team, true, true, None).contains(knows));
+        assert!(about(&team[0], &project, &team, true, true, None).contains(command));
         assert!(!about(&team[1], &project, &team, true, false, None).contains(knows));
         // From the lead or in a job it only gets work.
         assert!(!about(&team[1], &project, &team, false, true, Some(("one", Role::Worker))).contains(knows));
