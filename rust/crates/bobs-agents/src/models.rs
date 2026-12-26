@@ -13,7 +13,7 @@ const TIME: Duration = Duration::from_secs(20);
 /// The models that a card's agent offers, its own default first. It runs in `folder`.
 pub fn models(kind: &CardKind, folder: &Path) -> Result<Vec<ModelOffer>, String> {
     let (name, settings, arguments, input): (_, _, &[&str], _) = match kind {
-        CardKind::ModelServer(_) => return Err("a model server is asked in another way".into()),
+        CardKind::ModelServer(_) | CardKind::OpenRouter(_) => return Err("this one is asked in another way".into()),
         CardKind::ClaudeCode(s) => (
             "claude",
             s,

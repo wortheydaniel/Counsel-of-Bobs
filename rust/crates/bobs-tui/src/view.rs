@@ -8,7 +8,7 @@ use crate::swap::current;
 use crate::system::Stats;
 use crate::term::Local;
 use crate::text::{Line, layout};
-use bobs_proto::{CardKind, EVERYONE, EndState, Found, JobState, ProjectState, Role, printable};
+use bobs_proto::{CardKind, Data, EVERYONE, EndState, Found, JobState, ProjectState, Role, printable};
 use std::rc::Rc;
 
 mod jobs;
@@ -63,7 +63,7 @@ pub fn draw(app: &mut App, s: &mut Screen) {
         let lines = [
             ("No cards yet.", Style::WHITE),
             ("", Style::TEXT),
-            ("A card is one agent: a model on your own computer, Claude Code, Codex or Antigravity.", Style::TEXT),
+            ("A card is one agent: a model on your own computer or at OpenRouter, Claude Code, Codex or Antigravity.", Style::TEXT),
             (
                 "Press  a  to see what this computer has. The first one you add becomes the lead: the one that does what you ask for in Everyone.",
                 Style::BRIGHT,
@@ -393,7 +393,7 @@ fn picker(app: &App, s: &mut Screen) {
         let x = s.put(1, y, w, if on { "▶ " } else { "  " }, Style::ACCENT);
         let strong = if on { Style::WHITE } else { Style::BRIGHT };
         let (mark, name, about) = match choice {
-            Choice::Address => ("    ", "Type or paste a server's address".to_string(), String::new()),
+            Choice::Address => ("    ", "Type or paste a server's address".to_string(), "or openrouter and a model".into()),
             Choice::New(Found::ClaudeCode) => ("[ ] ", "Claude Code".into(), "installed here, uses your own plan".into()),
             Choice::New(Found::Codex) => ("[ ] ", "Codex".into(), "installed here, uses your own plan".into()),
             Choice::New(Found::Antigravity) => ("[ ] ", "Antigravity".into(), "installed here, uses your own plan".into()),
@@ -594,6 +594,12 @@ fn card(app: &App, s: &mut Screen, a: Area, number: usize, name: &str) {
         } else {
             fact("MODEL ", &c.card.runs_on(), Style::TEXT);
         }
+        // On a line of its own, because behind a long name it would be cut off.
+        if let CardKind::OpenRouter(s) = &c.card.kind
+            && s.data != Data::KeepNothing
+        {
+            fact("DATA  ", s.data.about().trim_matches([' ', '(', ')']), Style::WARN);
+        }
         if let Some(seat) = app.seat(name) {
             fact("ROLE  ", &format!("{}  ·  priority {}", seat.names(), seat.priority), Style::TEXT);
         }
@@ -602,6 +608,7 @@ fn card(app: &App, s: &mut Screen, a: Area, number: usize, name: &str) {
             CardKind::ClaudeCode(_) => "your plan, with your permissions",
             CardKind::Codex(_) => "your plan, in Codex's sandbox",
             CardKind::Antigravity(_) => "your plan, in its own sandbox",
+            CardKind::OpenRouter(_) => "your credits, in the sandbox",
         };
         fact("RUNS  ", place, Style::TEXT);
         let spare = a.h.saturating_sub(2 + lines.len() + 1);
@@ -781,7 +788,7 @@ fn bottom(app: &App, s: &mut Screen) {
             Typing::Guide => " ▸ guide ❯ ".into(),
             Typing::NewProject => " folder for the new project ❯ ".into(),
             Typing::ExistingProject => " folder to add ❯ ".into(),
-            Typing::Card => " server address (Ctrl+V pastes) ❯ ".into(),
+            Typing::Card => " server address (Ctrl+V pastes), or openrouter MODEL ❯ ".into(),
             Typing::Job => " what's the job? ❯ ".into(),
             Typing::Answer(job) => format!(" ▸ job {job} ❯ "),
             Typing::Note => " note ❯ ".into(),

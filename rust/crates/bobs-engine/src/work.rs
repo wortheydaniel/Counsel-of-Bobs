@@ -3,9 +3,9 @@ use crate::guide::Guide;
 use crate::hand;
 use crate::jobs::Part;
 use crate::place::Place;
-use bobs_agents::{Antigravity, Claude, Codex, End, Host, NativeLoop, Settings, Turn};
-use bobs_models::{Message, OpenAiServer};
-use bobs_proto::{Card, CardKind, EndState, ModelServer, Project, RunId, Stop, What, printable};
+use bobs_agents::{Antigravity, Claude, Codex, End, Host, NativeLoop, OpenRouter, Settings, Turn};
+use bobs_models::{Message, Model, OpenAiServer};
+use bobs_proto::{Card, CardKind, EndState, Project, RunId, Stop, What, printable};
 use bobs_sandbox::{Rules, Sandbox};
 use bobs_store::{make_dir, read_json, write_json};
 use std::collections::BTreeSet;
@@ -129,11 +129,19 @@ impl Job {
         if !folder.is_dir() {
             return Err(format!("the project's folder {} isn't there", folder.display()));
         }
+        let key = paths.openrouter_key();
         let session = || if self.fresh { None } else { read_json::<String>(&host.file).ok().flatten() };
         // The owner may have given it another model since this run began.
         let now = self.home.cards().iter().find(|c| c.name == self.card.name).map(|c| c.kind.clone());
         Ok(match now.as_ref().unwrap_or(&self.card.kind) {
-            CardKind::ModelServer(server) => return self.native(server, &host, folder),
+            CardKind::ModelServer(s) => {
+                let settings = Settings { context: s.context, max_tokens: s.max_tokens, vision: s.vision, ..Settings::default() };
+                return self.native(&OpenAiServer::new(s).map_err(|e| e.to_string())?, settings, &host, folder);
+            }
+            CardKind::OpenRouter(s) => {
+                let settings = Settings { context: s.context, max_tokens: s.max_tokens, vision: s.vision, ..Settings::default() };
+                return self.native(&OpenRouter::new(s, &key)?, settings, &host, folder);
+            }
             CardKind::ClaudeCode(settings) => {
                 Claude { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
             }
@@ -141,26 +149,20 @@ impl Job {
                 Codex { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
             }
             CardKind::Antigravity(settings) => {
-                Antigravity { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
+                Antigravity { settings, project: folder, key: &key, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
             }
         })
     }
 
-    fn native(&self, server: &ModelServer, host: &Recorder, folder: &Path) -> Result<End, String> {
+    /// Our own loop, for a model that only answers.
+    fn native(&self, model: &dyn Model, settings: Settings, host: &Recorder, folder: &Path) -> Result<End, String> {
         let conversation: Vec<Message> =
             if self.fresh { Vec::new() } else { read_json(&host.file).map_err(|e| e.to_string())?.unwrap_or_default() };
-        let model = OpenAiServer::new(server).map_err(|e| e.to_string())?;
         let (paths, project, card) = (&self.home.paths, &self.project.name, &self.card.name);
         let private = if self.part.is_some() { paths.job_home(project, card) } else { paths.sandbox_home(project, card, self.everyone) };
         let rules = Rules { frozen: !self.turn.changes, ..Rules::default() };
         let sandbox = Sandbox::new(folder, &private, rules).map_err(|e| format!("the sandbox can't start: {e}"))?;
-        let settings = Settings {
-            context: server.context,
-            max_tokens: server.max_tokens,
-            vision: server.vision,
-            run_time: TIME,
-            ..Settings::default()
-        };
+        let settings = Settings { run_time: TIME, ..settings };
         let mut sandbox = sandbox.with(&self.home.skills.approved(), false);
         for path in &self.skills {
             sandbox = sandbox.with(path, false);
@@ -168,7 +170,7 @@ impl Job {
         if let Some(new) = &self.turn.new_skills {
             sandbox = sandbox.with(new, true);
         }
-        let end = NativeLoop { model: &model, sandbox: &sandbox, settings }.run(&self.turn, conversation, host, &self.stop);
+        let end = NativeLoop { model, sandbox: &sandbox, settings }.run(&self.turn, conversation, host, &self.stop);
         if self.turn.changes {
             match sandbox.new_git_folders() {
                 Ok(new) => new.iter().for_each(|p| {

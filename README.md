@@ -1,12 +1,12 @@
 # Counsel of Bobs
 
-A board in your terminal for a team of AI agents that work on your projects: models on your own hardware, Claude Code, Codex and Google's Antigravity. One of them leads: you say what you want, and it does the work, or plans it, hands out the steps and has the result checked. You see live what each one does.
+A board in your terminal for a team of AI agents that work on your projects: models on your own hardware or at OpenRouter, Claude Code, Codex and Google's Antigravity. One of them leads: you say what you want, and it does the work, or plans it, hands out the steps and has the result checked. You see live what each one does.
 
 - **Projects** with their own chats, jobs and roles, and a **memory** that all agents in it share
 - **A guide**, if you want one: say what you want to work on, and it sets the project up for you
 - **Jobs** that are planned, done, reviewed and fixed, and that go on after a crash
 - **Skills** that all agents can use, in every project
-- **A sandbox** for your own models. Claude Code, Codex and Antigravity use your own accounts, and those are never shared
+- **A sandbox** for your own models and those at OpenRouter. Claude Code, Codex and Antigravity use your own accounts, and those are never shared
 
 ```sh
 git clone https://github.com/jacob-moore22/Counsel-of-Bobs.git
@@ -28,7 +28,7 @@ You need Linux, bubblewrap, a C linker and Rust. **[The install steps](rust/READ
 
 ## If you used the Python version
 
-It's no longer in this repo. The Rust version can't yet lend models to friends, use Antigravity or other command-line agents, or use APIs that need a key. If you need one of those, stay on the Python version for now: its last commit here is `ec2fb71`.
+It's no longer in this repo. The Rust version can't yet lend models to friends, use command-line agents other than Claude Code, Codex and Antigravity, or use APIs that need a key, other than OpenRouter. If you need one of those, stay on the Python version for now: its last commit here is `ec2fb71`.
 
 To move over:
 

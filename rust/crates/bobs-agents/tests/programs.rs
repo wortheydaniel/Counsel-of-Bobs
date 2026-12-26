@@ -4,7 +4,7 @@ use bobs_agents::{Antigravity, Claude, Codex, End, Host, Turn, models};
 use bobs_proto::{CardKind, EndState, ModelOffer, Stop, Subscription, What};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
@@ -67,7 +67,8 @@ impl Fixture {
     }
 
     fn antigravity(&self, turn: &Turn, session: Option<&str>) -> End {
-        Antigravity { settings: &self.settings, project: &self.top, time: Duration::from_secs(20) }.run(turn, session, self, &self.stop)
+        let (settings, key) = (&self.settings, Path::new("/data/key"));
+        Antigravity { settings, project: &self.top, key, time: Duration::from_secs(20) }.run(turn, session, self, &self.stop)
     }
 
     fn file(&self, name: &str) -> String {
@@ -276,7 +277,57 @@ fn antigravity_gets_limits_that_fit_the_turn() {
         assert_eq!(has("allow", "write_file(/data/new)"), changes);
         assert!(has("deny", "write_file(/data/skills)") && has("deny", "command(sudo)") && !has("allow", "write_file(/)"));
         assert!(has("deny", &format!("read_file({}/.ssh)", std::env::home_dir().unwrap().display())));
+        assert!(has("deny", "read_file(/data/key)"));
     }
+}
+
+/// It starts the hooks and servers that it finds in the last four by itself, not in its sandbox. The first goes to every agent.
+const CLOSED: [&str; 5] = [".bobs", ".agents", ".agent", "_agents", "_agent"];
+
+#[test]
+fn antigravity_cant_write_where_it_would_run_things_from() {
+    // Its sandbox can't close a folder that isn't there, so they all have to be there while it works.
+    let f = Fixture::new(&format!("ls -d {} > seen\ntouch _agent/mine\n{AGY}", CLOSED.join(" ")));
+    let top = f.top.canonicalize().unwrap();
+    for folder in ["_agent", ".git/hooks", "sub/.git"] {
+        fs::create_dir_all(top.join(folder)).unwrap();
+    }
+    // When it only looks, all of the project is closed.
+    assert_eq!(f.antigravity(&Turn { changes: false, ..work() }, None).state, EndState::Done);
+    assert_eq!(f.file("seen"), "_agent\n");
+
+    assert_eq!(f.antigravity(&work(), None).state, EndState::Done);
+    assert_eq!(f.file("seen").lines().count(), CLOSED.len(), "{}", f.file("seen"));
+    let args = f.file("args");
+    let settings = args.lines().skip_while(|l| *l != "--settings").nth(1).unwrap();
+    let settings: bobs_proto::json::Value = bobs_proto::json::from_str(settings).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for closed in CLOSED.into_iter().chain([".git", "sub/.git"]) {
+        let rule = format!("write_file({})", top.join(closed).display());
+        assert!(deny.iter().any(|r| *r == *rule), "{closed} is open");
+    }
+    // Only what was made for it goes away again.
+    let left: Vec<_> = CLOSED.into_iter().filter(|name| top.join(name).exists()).collect();
+    assert!(left == ["_agent"] && top.join("_agent/mine").exists(), "{left:?}");
+
+    // It could put a folder in the place of a link.
+    fs::remove_file(top.join("seen")).unwrap();
+    std::os::unix::fs::symlink("sub", top.join(".agents")).unwrap();
+    let end = f.antigravity(&work(), None);
+    assert!(end.state == EndState::Error && end.text.contains(".agents is a link"), "{end:?}");
+    assert!(!top.join("seen").exists(), "it worked anyway");
+    assert_eq!(f.antigravity(&Turn { changes: false, ..work() }, None).state, EndState::Done);
+}
+
+#[test]
+fn antigravity_says_why_it_cant_work_among_very_many_repos() {
+    let f = Fixture::new(AGY);
+    let long = "a-folder-with-a-long-name".repeat(5);
+    for n in 0..900 {
+        fs::create_dir_all(f.top.join(format!("{long}/{n}/.git"))).unwrap();
+    }
+    let end = f.antigravity(&work(), None);
+    assert!(end.state == EndState::Error && end.text.contains("too many git repos"), "{end:?}");
 }
 
 const REFUSED: &str = r#"cat <<'X'
@@ -357,4 +408,24 @@ fn agents_say_which_models_they_have() {
     assert_eq!(found[1..], [offer(Some("gem-high"), "Gem (High)", ""), offer(Some("gem-low"), "Gem (Low)", "")]);
     let (found, ..) = ask("echo 'please sign in' >&2; exit 1", CardKind::Antigravity);
     assert!(found.unwrap_err().contains("please sign in"));
+}
+
+#[test]
+fn antigravity_cant_read_the_key_behind_a_link() {
+    let f = Fixture::new(AGY);
+    let (real, link) = (f.top.canonicalize().unwrap().join("real"), f.top.join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let key = link.join("key");
+    // The owner may save one while it works, so it counts before it's there.
+    for there in [false, true] {
+        if there {
+            fs::write(&key, "k").unwrap();
+        }
+        Antigravity { settings: &f.settings, project: &f.top, key: &key, time: Duration::from_secs(20) }.run(&work(), None, &f, &f.stop);
+        let args = f.file("args");
+        for path in [&key, &real.join("key")] {
+            assert!(args.contains(&format!("\"read_file({})\"", path.display())), "{there} {}", path.display());
+        }
+    }
 }

@@ -125,9 +125,13 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
         let reach = match c.kind {
             CardKind::ClaudeCode(_) => "can open all of the owner's files",
             CardKind::Antigravity(_) => "can read most of the owner's files, and change only the project's",
-            CardKind::ModelServer(_) | CardKind::Codex(_) => "works with the project's files only",
+            CardKind::ModelServer(_) | CardKind::OpenRouter(_) | CardKind::Codex(_) => "works with the project's files only",
         };
-        let cost = if matches!(c.kind, CardKind::ModelServer(_)) { "the owner's own computer, free" } else { "the owner's paid plan" };
+        let cost = match c.kind {
+            CardKind::ModelServer(_) => "the owner's own computer, free",
+            CardKind::OpenRouter(_) => "costs the owner money each time",
+            _ => "the owner's paid plan",
+        };
         let off = if facts.up.get(&c.name) == Some(&false) { "; its server is off now" } else { "" };
         out += &format!("- {}: {}; {cost}; {reach}{off}\n", c.name, printable(&c.runs_on()));
     }

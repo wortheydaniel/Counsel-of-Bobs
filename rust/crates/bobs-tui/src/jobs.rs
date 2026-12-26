@@ -114,7 +114,7 @@ impl App {
                 let Some(job) = job else { return Vec::new() };
                 if job.steps.iter().any(|s| s.state == StepState::Waiting) {
                     self.type_into(Typing::Answer(job.id), "");
-                } else {
+                } else if !self.overtakes(Typing::Job) {
                     return self.resume_job(job.id, "");
                 }
             }

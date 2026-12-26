@@ -1,7 +1,7 @@
 //! The guide sets up projects with the owner. It's a card that's told what there is, and ends its answer with lines such
 //! as `PROJECT shop: ~/code/shop`. bobs checks those and does them, so the guide can't do anything else.
 
-use crate::board::{Board, Member, Message, Sent, State, check_kind, check_name, start};
+use crate::board::{Board, Member, Message, Sent, State, check_name, complete, start};
 use crate::discover::{PORTS, discover};
 use crate::place::Place;
 use crate::prompt;
@@ -164,8 +164,8 @@ impl Board {
             if cards.iter().any(|c| c.name == *name) || matches!(name.as_str(), EVERYONE | "you") {
                 return Err(format!("a new card can't be called {name}"));
             }
-            let card = Card { name: name.clone(), lead: cards.is_empty(), kind: kind(on, found)? };
-            check_kind(&card.kind)?;
+            let mut card = Card { name: name.clone(), lead: cards.is_empty(), kind: kind(on, found)? };
+            complete(&mut card.kind, &self.home.paths)?;
             done.push(format!("Added the card {name}: {}.", card.runs_on()));
             cards.push(card);
         }

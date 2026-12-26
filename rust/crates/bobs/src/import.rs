@@ -107,6 +107,13 @@ fn card(client: &Client, name: &str, old: &Value) -> Result<CardKind, String> {
         "claude_code" => Ok(CardKind::ClaudeCode(own)),
         "codex" => Ok(CardKind::Codex(own)),
         "antigravity" => Ok(CardKind::Antigravity(own)),
+        "openai_api" if text(old, "url").starts_with("https://openrouter.ai/") => {
+            let number = |key: &str, option: &str| old[key].as_u64().map_or(String::new(), |n| format!(" --{option} {n}"));
+            let vision = if old["vision"].as_bool() == Some(true) { " --vision" } else { "" };
+            let more = number("context", "context") + vision + &number("max_tokens", "max-tokens");
+            let model = text(old, "model");
+            Err(format!("save your key with `bobs key openrouter`, then: bobs card add openrouter {name} --model {model}{more}"))
+        }
         "openai_api" if some("key_name").is_some() || !text(old, "url").starts_with("http://") => {
             Err("servers that need a key or https:// don't work yet".into())
         }
@@ -117,7 +124,7 @@ fn card(client: &Client, name: &str, old: &Value) -> Result<CardKind, String> {
             };
             let mut server = ModelServer::choose(&url, &models, some("model").as_deref(), old["context"].as_u64())?;
             server.vision = old["vision"].as_bool().unwrap_or(false);
-            server.max_tokens = old["max_tokens"].as_u64().unwrap_or(server.max_tokens);
+            server.max_tokens = old["max_tokens"].as_u64();
             Ok(CardKind::ModelServer(server))
         }
         other => Err(format!("this version has no cards of the kind \"{other}\"")),

@@ -7,6 +7,7 @@ mod daemon;
 mod doctor;
 mod import;
 mod jobs;
+mod key;
 mod service;
 mod show;
 mod skills;

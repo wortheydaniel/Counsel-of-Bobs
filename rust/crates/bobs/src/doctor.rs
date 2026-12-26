@@ -1,6 +1,6 @@
 //! Checks that everything works, and says what to do if it doesn't.
 
-use bobs_agents::find;
+use bobs_agents::{OpenRouter, find};
 use bobs_models::OpenAiServer;
 use bobs_proto::{Card, CardKind, ModelServer, Project, Subscription, printable};
 use bobs_sandbox::selftest;
@@ -36,15 +36,17 @@ pub fn run(paths: &Paths) -> Result<bool, String> {
         println!("cards: none yet; add one with `bobs card add`");
     }
     for card in cards {
-        let program = |name: &str, s: &Subscription| find(name, s.program.as_deref()).map(drop);
+        let ok = |()| "ok".to_string();
+        let program = |name: &str, s: &Subscription| find(name, s.program.as_deref()).map(drop).map(ok);
         let state = match &card.kind {
             CardKind::ClaudeCode(s) => program("claude", s),
             CardKind::Codex(s) => program("codex", s),
             CardKind::Antigravity(s) => program("agy", s),
-            CardKind::ModelServer(server) => check(server),
+            CardKind::OpenRouter(s) => OpenRouter::new(s, &paths.openrouter_key()).and_then(|o| o.check()),
+            CardKind::ModelServer(server) => check(server).map(ok),
         };
         good &= state.is_ok();
-        println!("{}: {}", card.name, state.err().unwrap_or_else(|| "ok".into()));
+        println!("{}: {}", card.name, state.unwrap_or_else(|why| why));
     }
     let projects: Vec<Project> = read_json(&paths.projects()).map_err(|e| e.to_string())?.unwrap_or_default();
     for p in projects.iter().filter(|p| !Path::new(&p.folder).is_dir()) {
