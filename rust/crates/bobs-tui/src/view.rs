@@ -247,8 +247,8 @@ fn guided(app: &mut App, s: &mut Screen, body: Area) {
     };
     frame(s, at, talking);
     s.put(at.x + 2, at.y, at.right() - 1, " GUIDE ", Style::WHITE);
-    let hint = "Tell me what you want to work on, in your own words. I'll make the project, choose who works on it and with which skills, \
-                and get them started.\n\nSuch as: I want a small website for my garden. The texts are in ~/Documents/garden.\n\n\
+    let hint = "Tell me what you want to work on, in your own words. I'll suggest a project, who works on it and with which skills, and bobs \
+                sets it up.\n\nSuch as: I want a small website for my garden. The texts are in ~/Documents/garden.\n\n\
                 You can also have something changed: which agents work in a project, who leads, or what skills they use.";
     talk(app, s, at, EVERYONE, hint);
 }
@@ -267,7 +267,10 @@ fn projects(app: &App, s: &mut Screen, w: usize) {
             let (badge, style) = project_badge(p);
             let x = s.put(x + 1, y, w, &badge, style);
             let ago = if p.last == 0 { "new".into() } else { format!("{} ago", duration(app.now.saturating_sub(p.last))) };
-            s.put(x + 2, y, w, &ago, Style::DIM);
+            // Next to the guide the list is narrower, so what doesn't fit is left out whole.
+            if x + 2 + text_width(&ago) <= w {
+                s.put(x + 2, y, w, &ago, Style::DIM);
+            }
             p.project.folder.as_str()
         } else if let Some(folder) = app.offer().filter(|_| i == all.len()) {
             s.put(x, y, w, "+ Use this folder", strong);
@@ -862,6 +865,8 @@ fn bottom(app: &App, s: &mut Screen) {
         &[("↑↓", "select"), ("⏎", "open"), ("←", "up"), ("a-z", "jump"), ("/", "type or paste a path"), ("Esc", "back")]
     } else if app.roles.is_some() {
         &[("↑↓", "select"), ("Space", "tick"), ("←→ 0-9", "priority"), ("⏎", "save"), ("Esc", "cancel")]
+    } else if app.picker.is_some() && app.project.is_none() {
+        &[("↑↓", "select"), ("⏎", "pick one"), ("r", "look again"), ("Esc", "back"), ("q", "quit")]
     } else if app.picker.is_some() {
         &[("↑↓", "select"), ("⏎", "add or switch on/off"), ("r", "look again"), ("Esc", "done"), ("q", "quit")]
     } else if app.swap.is_some() {
@@ -871,14 +876,14 @@ fn bottom(app: &App, s: &mut Screen) {
             ("↑↓", "select"),
             ("⏎", "open"),
             ("t", "tell the guide"),
+            ("g", "guide off"),
+            ("q", "quit"),
             ("x", "stop it"),
             ("c", "clear"),
             ("a", "open a folder"),
             ("n", "new folder"),
             ("s", "skills"),
             ("r", "remove from list"),
-            ("g", "guide off"),
-            ("q", "quit"),
         ]
     } else if app.project.is_none() {
         &[
@@ -929,6 +934,10 @@ fn bottom(app: &App, s: &mut Screen) {
     };
     let mut x = 1;
     for (key, what) in keys {
+        // One that doesn't fit is left out, rather than cut in half.
+        if x + text_width(key) + 1 + text_width(what) > w {
+            break;
+        }
         x = s.put(x, y, w, key, Style::BRIGHT);
         x = s.put(x + 1, y, w, what, Style::HELP) + 2;
     }

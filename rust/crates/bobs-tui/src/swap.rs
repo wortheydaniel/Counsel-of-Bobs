@@ -124,7 +124,8 @@ impl App {
             }
         };
         let mut done = format!("{card} now runs on {name}.");
-        if self.overview.projects.iter().flat_map(|p| &p.running).any(|r| r.agent == card) {
+        let mut busy = self.overview.projects.iter().flat_map(|p| &p.running).chain(&self.overview.guide.running);
+        if busy.any(|r| r.agent == card) {
             done += " It finishes what it's doing with the old one first.";
         }
         if let (CardKind::ModelServer(ModelServer { vision: true, .. }), CardKind::ModelServer(ModelServer { vision: false, .. })) =

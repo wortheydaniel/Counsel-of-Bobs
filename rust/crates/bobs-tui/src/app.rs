@@ -357,6 +357,10 @@ impl App {
 
     /// Open what the guide has set up, with the lead's chat, because that's where the work begins.
     fn open_ready(&mut self) -> Vec<Do> {
+        // One you've gone into meanwhile isn't taken over; the new one can wait in the list.
+        if self.project.is_some() {
+            self.ready = None;
+        }
         let Some(at) = self.overview.projects.iter().position(|p| Some(&p.project.name) == self.ready.as_ref()) else { return Vec::new() };
         let name = self.ready.take().unwrap_or_default();
         self.row = at;
@@ -1013,13 +1017,19 @@ impl App {
 
     pub fn typing(&mut self, key: Key) -> Vec<Do> {
         self.flash = None;
+        let narrow = self.narrow();
         let Some(p) = &mut self.prompt else { return Vec::new() };
         match key {
             Key::Ctrl('v') | Key::RightClick => return vec![Do::Paste { selected: false }],
             Key::MiddleClick => return vec![Do::Paste { selected: true }],
             Key::Esc => self.prompt = None,
             // With nothing typed yet, you can go straight to the list.
-            Key::Up | Key::Down | Key::Click(..) if p.what == Typing::Guide && p.text.is_empty() => {
+            Key::Up | Key::Down if p.what == Typing::Guide && p.text.is_empty() => {
+                self.prompt = None;
+                return self.list_key(key);
+            }
+            // A click on the list goes there. In a narrow window the guide has the screen, so one on it isn't for the list.
+            Key::Click(..) if p.what == Typing::Guide && p.text.is_empty() && !narrow => {
                 self.prompt = None;
                 return self.list_key(key);
             }

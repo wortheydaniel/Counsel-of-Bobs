@@ -753,6 +753,23 @@ fn w_swaps_a_cards_model() {
 }
 
 #[test]
+fn a_card_the_guide_is_using_finishes_first_too() {
+    let mut app = open(120, 30, &[]);
+    let mut busy = overview();
+    busy.guide.running =
+        vec![Running { project: "@guide".into(), agent: "claude".into(), run: 1, changes: false, everyone: true, job: None }];
+    app.on(Msg::Overview(busy));
+    app.on(Msg::Key(Key::Down));
+    let asks = keys(&mut app, "w");
+    let [Do::Ask(Request::CardModels { card }, purpose)] = &asks[..] else { panic!("{asks:?}") };
+    assert_eq!(card, "claude");
+    app.on(Msg::Answer(purpose.clone(), Ok(Reply::CardModels { offers: vec![offer(Some("opus"), "Opus 5.6")] })));
+    let todo = keys(&mut app, "\n");
+    let (_, _, done) = changes(&todo);
+    assert!(done.contains("It finishes what it's doing"), "{done}");
+}
+
+#[test]
 fn a_card_at_openrouter_can_get_another_model() {
     let mut app = open(120, 30, &[]);
     let mut all = overview();
@@ -1032,17 +1049,74 @@ fn what_the_guide_sets_up_opens_by_itself() {
 }
 
 #[test]
+fn a_project_you_are_in_isnt_taken_over() {
+    let opened = |time| Event { time, ..event(1, "claude", true, What::Opened { project: "garden".into() }) };
+    let (mut app, _) = with_guide(150, true);
+    // The guide has set garden up, and the list of projects hasn't come yet.
+    app.on(Msg::Event(0, opened(NOW + 1)));
+    // Meanwhile you go into shop.
+    app.on(Msg::Key(Key::Esc));
+    app.on(Msg::Key(Key::Up));
+    app.on(Msg::Key(Key::Up));
+    assert_eq!(app.on(Msg::Key(Key::Enter)), [Do::Open("shop".into())]);
+    // Then the list comes, with garden in it. It waits there until you go back.
+    let mut all = app.overview.clone();
+    all.projects
+        .push(ProjectState { project: Project { name: "garden".into(), ..all.projects[0].project.clone() }, ..all.projects[0].clone() });
+    assert_eq!(app.on(Msg::Overview(all)), []);
+    assert_eq!(app.project.as_deref(), Some("shop"));
+}
+
+#[test]
 fn the_first_card_is_chosen_before_there_is_a_guide() {
     let (mut app, todo) = with_guide(150, false);
     assert_eq!(todo, [Do::Open("@guide".into()), Do::Ask(Request::Discover, Purpose::Found)]);
     app.on(Msg::Answer(Purpose::Found, Ok(Reply::Found { found: found(&[]) })));
     let text = shown(&mut app);
     assert!(text.contains("Who should help you set things up?") && text.contains("▶ [ ] Claude Code"), "{text}");
+    // Nothing here is switched on or off: you pick the one that helps you set things up.
+    assert!(text.contains("⏎ pick one") && !text.contains("switch on/off"), "{text}");
     assert_eq!(adds(&keys(&mut app, "\n")).name, "claude");
     let mut all = overview();
     all.guide.on = true;
     app.on(Msg::Overview(all));
     assert_eq!(keys(&mut app, "hi\n"), told("hi"));
+}
+
+#[test]
+fn a_click_on_the_guide_in_a_narrow_window_isnt_for_the_list() {
+    // The guide has the whole screen there, so nothing on it is the list underneath.
+    let (mut app, _) = with_guide(80, true);
+    assert_eq!(app.on(Msg::Key(Key::Click(10, 12))), []);
+    assert!(app.project.is_none() && app.prompt.is_some());
+    // Next to the list, a click on it goes there.
+    let (mut app, _) = with_guide(150, true);
+    assert_eq!(app.on(Msg::Key(Key::Click(10, 7))), []);
+    assert_eq!(app.row, 0);
+}
+
+#[test]
+fn the_list_next_to_the_guide_leaves_out_what_doesnt_fit() {
+    let (mut app, _) = with_guide(100, true);
+    let text = shown(&mut app);
+    // A short row still says how long ago; a long one leaves that out, rather than have it cut in half.
+    assert!(text.contains("1 shop [IDLE]  1m 30s ago"), "{text}");
+    let blog = text.lines().find(|l| l.contains("2 blog")).unwrap_or_default();
+    assert!(!blog.contains("1m 30s ag"), "{blog}");
+}
+
+#[test]
+fn the_guides_keys_show_whole_at_any_width() {
+    let whats =
+        ["select", "open", "tell the guide", "guide off", "quit", "stop it", "clear", "open a folder", "new folder", "skills", "from list"];
+    for width in [80, 100, 140] {
+        let (mut app, _) = with_guide(width, true);
+        app.on(Msg::Key(Key::Esc));
+        let text = shown(&mut app);
+        let keys = text.lines().last().unwrap_or_default();
+        assert!(keys.contains("t tell the guide") && keys.contains("g guide off") && keys.contains("q quit"), "{width}: {keys}");
+        assert!(whats.iter().any(|w| keys.trim_end().ends_with(w)), "{width}: {keys}");
+    }
 }
 
 #[test]

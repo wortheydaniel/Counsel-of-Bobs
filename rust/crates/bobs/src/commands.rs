@@ -17,8 +17,8 @@ bobs - AI agents that work on your projects
 
   bobs [PROJECT]                     open the board (in a project's folder: that project)
 
-  bobs guide WHAT...                 say what you want to work on; an agent sets the project up and starts it
-  bobs mode [guided|bare]            how the board starts: with that agent, or with only the list of projects
+  bobs guide WHAT...                 say what you want to work on; an agent suggests a setup and bobs does it (or: yes)
+  bobs mode [guided|bare]            how the board starts: with the guide, or with only the list of projects
 
   bobs project add FOLDER [NAME]     add a project
        [--skills A,B]                skills to use in it; none are on otherwise
@@ -511,18 +511,22 @@ fn mode(paths: Paths, arguments: &[String]) -> Result<(), String> {
     let given = Given::read(arguments, &[], &[])?;
     given.no_more(1)?;
     let client = Client::start(paths)?;
-    let on = match given.rest.first().map(String::as_str) {
-        Some("guided") => true,
-        Some("bare") => false,
-        Some(other) => return Err(format!("there's no mode {other}, only guided and bare")),
-        None => {
-            println!("{}", if overview(&client)?.guide.on { "guided" } else { "bare" });
-            return Ok(());
-        }
+    let Some(word) = given.rest.first() else {
+        println!("{}", if overview(&client)?.guide.on { "guided" } else { "bare" });
+        return Ok(());
     };
-    client.ask(&Request::Guided { on })?;
+    client.ask(&Request::Guided { on: mode_of(word)? })?;
     println!("ok");
     Ok(())
+}
+
+/// The mode that a word means.
+fn mode_of(word: &str) -> Result<bool, String> {
+    match word {
+        "guided" => Ok(true),
+        "bare" => Ok(false),
+        other => Err(format!("there's no mode {}, only guided and bare", shown(other))),
+    }
 }
 
 fn watch(paths: Paths, arguments: &[String]) -> Done {
@@ -554,4 +558,19 @@ fn follow(replies: Replies, chat: Chat) -> Done {
         }
     }
     worst.map(ExitCode::from).ok_or("the daemon stopped".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mode_that_was_meant_to_be_a_key_isnt_shown() {
+        // Put together here, so that this file has nothing in it that looks like a key.
+        let key = format!("sk-proj-{}", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6");
+        assert_eq!(mode_of(&key).unwrap_err(), "there's no mode (a key), only guided and bare");
+        assert_eq!(mode_of("guided"), Ok(true));
+        assert_eq!(mode_of("bare"), Ok(false));
+        assert_eq!(mode_of("loud").unwrap_err(), "there's no mode loud, only guided and bare");
+    }
 }
