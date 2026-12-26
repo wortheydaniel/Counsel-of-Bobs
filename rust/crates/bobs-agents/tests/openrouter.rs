@@ -184,6 +184,7 @@ const KEEP_NOTHING: &str = r#"{"data":[
 const MODELS: &str = r#"{"data":[
 {"id":"acme/llama-9b","name":"Acme: Llama 9B","context_length":200000,"pricing":{"prompt":"0.0000003","completion":"0.0000012"}},
 {"id":"acme/old","name":"no tools","context_length":4000,"pricing":{}},
+{"id":"acme/keeps:batch","name":"in a few hours","context_length":32000,"pricing":{},"supported_parameters":["tools"]},
 {"id":"acme/keeps","name":"keeps it all","context_length":32000,"pricing":{},"supported_parameters":["tools"]},
 {"id":"acme/tiny","context_length":8000}]}"#;
 
@@ -224,7 +225,7 @@ fn a_model_that_cant_get_the_work_is_refused_at_once() {
     let mut f = lists();
     let why = |f: &Fixture| f.with(|o| o.complete()).unwrap_err();
     let kept = "If they may keep it, add --may-keep";
-    // The last one runs it, but keeps what it's sent.
+    // The last one runs it, but keeps what it's sent. Only then would the option help.
     for (provider, want, says) in
         [("ac", "none of the providers", false), ("other", "can't call tools", false), ("keeper", "none of the providers", true)]
     {
@@ -361,4 +362,20 @@ printf 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\nd
 "#;
     let (answer, said) = Fixture::new(script).answer(&json!([]));
     assert_eq!((answer.unwrap().text.as_str(), said.as_str()), ("ok", "ok"));
+}
+
+#[test]
+fn the_option_is_only_named_where_it_helps() {
+    let why = |providers: &[&str], endpoint: &str| {
+        let about = format!(r#"{{"data":{{"endpoints":[{endpoint}]}}}}"#);
+        let mut f =
+            Fixture::new(&format!("case \"$*\" in\n*zdr*)\n{}\n;;\n*)\n{}\n;;\nesac", http("200", r#"{"data":[]}"#), http("200", &about)));
+        f.settings.providers = providers.iter().map(|p| (*p).into()).collect();
+        f.with(|o| o.complete()).unwrap_err()
+    };
+    let (able, unable) = (r#"{"tag":"keeper","supported_parameters":["tools"]}"#, r#"{"tag":"keeper","supported_parameters":[]}"#);
+    assert!(why(&[], able).contains("--may-keep") && why(&["keeper"], able).contains("--may-keep"));
+    assert!(
+        !why(&["acme"], able).contains("--may-keep") && !why(&[], unable).contains("--may-keep") && !why(&[], "").contains("--may-keep")
+    );
 }

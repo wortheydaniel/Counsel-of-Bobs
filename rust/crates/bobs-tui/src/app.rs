@@ -52,10 +52,15 @@ pub enum Do {
 pub enum Purpose {
     /// Say this if it worked.
     Tell(String),
-    /// The same for a card at OpenRouter. If it didn't work, what was typed comes back, to be corrected.
-    AtOpenRouter {
-        done: String,
+    /// A card at OpenRouter was added. If it wasn't, what was typed comes back, to be corrected.
+    Added {
+        card: String,
         typed: String,
+    },
+    /// The same for one that gets another model. Say this if it worked.
+    Changed {
+        card: String,
+        done: String,
     },
     /// Add a card for this server, once we know its models.
     Server {
@@ -204,6 +209,8 @@ pub struct App {
     starting: bool,
     flash: Option<(String, bool, u64)>,
     opened: u64,
+    /// Cards that OpenRouter is asked about now, because they're added or get another model. Everything else goes on meanwhile.
+    pub waiting: Vec<String>,
 }
 
 impl App {
@@ -235,6 +242,7 @@ impl App {
             jobs: None,
             notes: None,
             starting: false,
+            waiting: Vec::new(),
             flash: None,
             opened: 0,
         }
@@ -410,12 +418,16 @@ impl App {
     }
 
     fn answer(&mut self, purpose: Purpose, answer: Result<Reply, String>) -> Vec<Do> {
+        if let Purpose::Added { card, .. } | Purpose::Changed { card, .. } = &purpose {
+            self.waiting.retain(|c| c != card);
+        }
         let reply = match answer {
             Ok(reply) => reply,
             Err(why) => {
                 self.say(why, false);
                 self.skill_error(&purpose);
-                if let (Purpose::AtOpenRouter { typed, .. }, true) = (&purpose, self.picker.is_some() && self.prompt.is_none()) {
+                let here = self.picker.is_some() && self.prompt.is_none();
+                if let (Purpose::Added { typed, .. }, true) = (&purpose, here) {
                     let text: Vec<char> = format!("{typed} ").chars().collect();
                     self.prompt = Some(Prompt { what: Typing::Card, cursor: text.len(), text });
                 }
@@ -432,7 +444,8 @@ impl App {
             }
         };
         match purpose {
-            Purpose::Tell(text) | Purpose::AtOpenRouter { done: text, .. } => {
+            Purpose::Added { card, .. } => self.say(format!("Added {card}."), true),
+            Purpose::Tell(text) | Purpose::Changed { done: text, .. } => {
                 if !text.is_empty() {
                     self.say(text, true);
                 }
@@ -500,7 +513,12 @@ impl App {
         Vec::new()
     }
 
-    fn add_card(&self, name: String, kind: CardKind) -> Vec<Do> {
+    fn add_card(&mut self, name: String, kind: CardKind) -> Vec<Do> {
+        if let (true, Some(first)) = (self.overview.cards.is_empty(), self.waiting.first()) {
+            // The first card leads, and that has to be the one that was asked for first.
+            self.say(format!("{first} is still being added. Add this one after that."), false);
+            return Vec::new();
+        }
         let free = free(&name, |n| self.card(n).is_some());
         let done = format!("Added {free}.");
         vec![Do::Ask(Request::AddCard { card: Card { name: free, lead: false, kind } }, Purpose::Tell(done))]
@@ -518,8 +536,20 @@ impl App {
         let name = free(&short_name(&model), |n| self.card(n).is_some());
         let settings = OpenRouter { model, context: context.unwrap_or(0), data: data.unwrap_or_default(), ..OpenRouter::default() };
         let card = Card { name, lead: false, kind: CardKind::OpenRouter(Box::new(settings)) };
-        let purpose = Purpose::AtOpenRouter { done: format!("Added {}.", card.name), typed: typed.trim().into() };
+        self.waiting.push(card.name.clone());
+        let purpose = Purpose::Added { card: card.name.clone(), typed: typed.trim().into() };
         vec![Do::Ask(Request::AddCard { card }, purpose)]
+    }
+
+    /// The card that this would reach before its change does. It could still run on the old model then, or let providers do what
+    /// the owner has just taken back.
+    fn overtakes(&self, what: Typing) -> Option<String> {
+        let reaches = |card: &String| match what {
+            Typing::Message => self.selected == EVERYONE || self.selected == *card,
+            Typing::Job | Typing::Answer(_) => true,
+            _ => false,
+        };
+        self.waiting.iter().find(|c| self.card(c).is_some() && reaches(c)).cloned()
     }
 
     /// Do this once the owner says yes.
@@ -943,6 +973,11 @@ impl App {
     }
 
     fn typed(&mut self, what: Typing, text: &str) -> Vec<Do> {
+        if let Some(card) = self.overtakes(what) {
+            self.say(format!("{card} is still being changed. Send this again in a moment."), false);
+            self.prompt = Some(Prompt { what, cursor: text.chars().count(), text: text.chars().collect() });
+            return Vec::new();
+        }
         match what {
             Typing::Message => {
                 self.scroll.top = None;
@@ -1005,17 +1040,20 @@ fn full_path(text: &str) -> String {
 pub fn at_openrouter(text: &str) -> Result<(String, Option<u64>, Option<Data>), String> {
     let (mut model, mut context, mut data) = (None, None, None);
     for word in text.split_whitespace() {
-        if let Some(said) = Data::parse(word) {
-            data = Some(said);
+        if let Some(option) = word.strip_prefix("--") {
+            let said = Data::parse(option).ok_or("The only options here are --may-keep, --may-train and --keep-nothing.")?;
+            if data.replace(said).is_some() {
+                return Err("Choose one of --may-keep, --may-train and --keep-nothing.".into());
+            }
         } else if model.is_none() {
             model = Some(word.to_string());
         } else if let Ok(size) = word.replace(['.', ','], "").parse() {
             context = Some(size);
         } else {
-            return Err("After the model can only come its context size, --may-keep or --may-train.".into());
+            return Err("After the model can only come its context size, --may-keep, --may-train or --keep-nothing.".into());
         }
     }
-    Ok((model.ok_or("Type the model too, such as openrouter qwen/qwen3.5-122b")?, context, data))
+    Ok((model.ok_or("Type the model too, such as openrouter deepseek/deepseek-v4.1-flash-1214")?, context, data))
 }
 
 /// A name that isn't taken: `qwen`, then `qwen-2`.

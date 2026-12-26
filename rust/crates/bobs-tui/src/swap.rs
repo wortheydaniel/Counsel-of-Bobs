@@ -134,14 +134,25 @@ impl App {
         }
         if matches!(new, CardKind::OpenRouter(_)) {
             self.say("Asking OpenRouter about that model...", true);
+            self.waiting.push(card.clone());
+            let purpose = Purpose::Changed { card: card.clone(), done };
+            return vec![Do::Ask(Request::ChangeCard { card, kind: new }, purpose)];
         }
         vec![Do::Ask(Request::ChangeCard { card, kind: new }, Purpose::Tell(done))]
     }
 
     fn swap_openrouter(&mut self, card: String, old: &CardKind, new: Result<CardKind, String>, data: Option<Data>) -> Vec<Do> {
-        let Ok(CardKind::OpenRouter(mut settings)) = new else { return Vec::new() };
-        settings.data = data.unwrap_or(settings.data);
-        self.swap_kind(card, old, CardKind::OpenRouter(settings))
+        match new {
+            Ok(CardKind::OpenRouter(mut settings)) => {
+                settings.data = data.unwrap_or(settings.data);
+                self.swap_kind(card, old, CardKind::OpenRouter(settings))
+            }
+            Ok(_) => Vec::new(),
+            Err(why) => {
+                self.say(why, false);
+                Vec::new()
+            }
+        }
     }
 
     /// The name of a model, or for a model server: its address, and maybe the model and its context size.

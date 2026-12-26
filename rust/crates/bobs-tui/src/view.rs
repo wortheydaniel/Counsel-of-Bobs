@@ -8,7 +8,7 @@ use crate::swap::current;
 use crate::system::Stats;
 use crate::term::Local;
 use crate::text::{Line, layout};
-use bobs_proto::{CardKind, EVERYONE, EndState, Found, JobState, ProjectState, Role, printable};
+use bobs_proto::{CardKind, Data, EVERYONE, EndState, Found, JobState, ProjectState, Role, printable};
 use std::rc::Rc;
 
 mod jobs;
@@ -559,6 +559,12 @@ fn card(app: &App, s: &mut Screen, a: Area, number: usize, name: &str) {
             fact("MODEL ", "its server isn't answering", Style::BAD);
         } else {
             fact("MODEL ", &c.card.runs_on(), Style::TEXT);
+        }
+        // On a line of its own, because behind a long name it would be cut off.
+        if let CardKind::OpenRouter(s) = &c.card.kind
+            && s.data != Data::KeepNothing
+        {
+            fact("DATA  ", s.data.about().trim_matches([' ', '(', ')']), Style::WARN);
         }
         if let Some(seat) = app.seat(name) {
             fact("ROLE  ", &format!("{}  ·  priority {}", seat.names(), seat.priority), Style::TEXT);

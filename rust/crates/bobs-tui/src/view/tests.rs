@@ -699,7 +699,9 @@ fn offer(model: Option<&str>, name: &str) -> ModelOffer {
 }
 
 fn changes(todo: &[Do]) -> (&str, &CardKind, &str) {
-    let [Do::Ask(Request::ChangeCard { card, kind }, Purpose::Tell(done))] = todo else { panic!("{todo:?}") };
+    let [Do::Ask(Request::ChangeCard { card, kind }, Purpose::Tell(done) | Purpose::Changed { done, .. })] = todo else {
+        panic!("{todo:?}")
+    };
     (card, kind, done)
 }
 
@@ -773,6 +775,62 @@ fn a_card_at_openrouter_can_get_another_model() {
     let (_, kind, done) = changes(&todo);
     assert!(matches!(kind, CardKind::OpenRouter(s) if s.model == "acme/keeps" && s.data == Data::MayKeep));
     assert_eq!(done, "claude now runs on acme/keeps (may keep your work).");
+}
+
+#[test]
+fn nothing_overtakes_a_change_at_openrouter() {
+    let mut app = open(120, 30, &[]);
+    let mut all = overview();
+    let settings = OpenRouter { model: "acme/keeps".into(), context: 9_000, data: Data::MayTrain, ..OpenRouter::default() };
+    all.cards.iter_mut().find(|c| c.card.name == "claude").unwrap().card.kind = CardKind::OpenRouter(Box::new(settings));
+    app.on(Msg::Overview(all));
+    app.on(Msg::Key(Key::Down));
+    // The choice shows in full, also on a screen this wide.
+    assert!(shown(&mut app).contains("DATA  may keep your work and train on it"), "{}", shown(&mut app));
+    keys(&mut app, "w");
+    app.on(Msg::Answer(Purpose::Offers("claude".into()), Err("off".into())));
+    let todo = keys(&mut app, "\nacme/tiny --keep-nothing\n");
+    let [Do::Ask(Request::ChangeCard { .. }, purpose)] = &todo[..] else { panic!("{todo:?}") };
+    // The owner just took something back, so a message must not go out under the old terms. It isn't lost either.
+    assert_eq!(keys(&mut app, "\nsecret plans\n"), []);
+    let text = shown(&mut app);
+    assert!(text.contains("claude is still being changed") && text.contains("❯ secret plans"), "{text}");
+    app.on(Msg::Key(Key::Esc));
+    // Others go on, and so does stopping.
+    app.on(Msg::Key(Key::Down));
+    assert!(matches!(&keys(&mut app, "\nhi\n")[..], [Do::Ask(Request::Send { card, .. }, _)] if card != "claude"));
+    app.on(Msg::Key(Key::Up));
+    // Whatever came of it, now it can be sent.
+    app.on(Msg::Answer(purpose.clone(), Err("no internet".into())));
+    assert!(matches!(&keys(&mut app, "\nsecret plans\n")[..], [Do::Ask(Request::Send { card, .. }, _)] if card == "claude"));
+}
+
+#[test]
+fn the_first_card_that_is_asked_for_leads() {
+    let mut app = open(120, 30, &[]);
+    app.overview.cards.clear();
+    keys(&mut app, "a");
+    app.on(Msg::Key(Key::Paste("openrouter acme/llama-9b".into())));
+    let todo = keys(&mut app, "\n");
+    let [Do::Ask(_, purpose)] = &todo[..] else { panic!("{todo:?}") };
+    // That takes a moment, and the daemon makes the first one that arrives the lead.
+    app.on(Msg::Key(Key::Paste("claude".into())));
+    assert_eq!(keys(&mut app, "\n"), []);
+    assert!(shown(&mut app).contains("llama is still being added"));
+    app.on(Msg::Answer(purpose.clone(), Ok(Reply::Ok)));
+    app.on(Msg::Key(Key::Paste("claude".into())));
+    assert_eq!(adds(&keys(&mut app, "\n")).name, "claude");
+}
+
+#[test]
+fn a_choice_about_providers_is_never_guessed() {
+    let read = crate::app::at_openrouter;
+    assert_eq!(read(" acme/x --may-keep 32,000 "), Ok(("acme/x".into(), Some(32_000), Some(Data::MayKeep))));
+    for wrong in
+        ["acme/x --may-keep --may-train", "acme/x --keep-nothing --may-keep", "acme/x may-train", "acme/x --may-kepe", "--may-keep"]
+    {
+        assert!(read(wrong).is_err(), "{wrong}");
+    }
 }
 
 #[test]

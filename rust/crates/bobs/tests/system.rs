@@ -1049,9 +1049,8 @@ fn a_saved_key_replaces_a_link_and_is_only_for_the_owner() {
 fn a_key_in_a_command_never_comes_back_out() {
     let f = Fixture::with(|_, _, to| say(to, "ok"));
     let key = format!("sk-or-v1-{}", "0a1b".repeat(16));
-    for arguments in
-        [vec!["key", "openrouter", key.as_str()], vec!["key", "openrouter", "--clear", key.as_str()], vec!["key", key.as_str()]]
-    {
+    for start in [&["key", "openrouter"][..], &["key", "openrouter", "--clear"], &["key"], &["keys", "openrouter"]] {
+        let arguments = [start, &[&key]].concat();
         let said = f.fails(&arguments);
         assert!(!said.contains(&key), "{arguments:?} printed the key: {said}");
     }

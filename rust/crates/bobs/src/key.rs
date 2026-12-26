@@ -16,7 +16,7 @@ pub fn run(paths: &Paths, arguments: &[String]) -> Result<(), String> {
             write_whole(&file, key_file(&paste()?)?.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
             println!("Saved. To use it: bobs card add openrouter --model MODEL");
             println!(
-                "Your work only goes to providers that OpenRouter counts as keeping nothing. Some of those may still keep it for a \
+                "Unless you say otherwise for a card, your work only goes to providers that OpenRouter counts as keeping nothing. Some of those may still keep it for a \
                  while, to look for abuse. To rule that out too, choose \"ZDR only\" at https://openrouter.ai/settings/privacy"
             );
         }

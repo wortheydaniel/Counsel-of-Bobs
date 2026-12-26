@@ -239,7 +239,7 @@ pub struct Subscription {
 /// A model at OpenRouter. The key isn't in here: it's the owner's, and it's kept apart from the cards.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OpenRouter {
-    /// Its name there, such as `qwen/qwen3.5-122b`.
+    /// Its name there, such as `deepseek/deepseek-v4.1-flash-1214`.
     pub model: String,
     /// Tokens it can take. Without it, what OpenRouter says is filled in when the card is added.
     #[serde(default)]
@@ -276,9 +276,9 @@ pub enum Data {
 }
 
 impl Data {
-    /// By the name of its option, with or without the dashes.
-    pub fn parse(word: &str) -> Option<Self> {
-        match word.trim_start_matches("--") {
+    /// By the name of its option, without the dashes.
+    pub fn parse(option: &str) -> Option<Self> {
+        match option {
             "keep-nothing" => Some(Data::KeepNothing),
             "may-keep" => Some(Data::MayKeep),
             "may-train" => Some(Data::MayTrain),
@@ -782,7 +782,7 @@ mod tests {
         for (card, want) in [(open, Data::MayKeep), (read(""), Data::KeepNothing)] {
             assert!(matches!(card.kind.with_model(&offer).unwrap(), CardKind::OpenRouter(s) if s.data == want));
         }
-        assert_eq!(["--may-train", "may-keep", "keep"].map(Data::parse), [Some(Data::MayTrain), Some(Data::MayKeep), None]);
+        assert_eq!(["may-train", "may-keep", "keep"].map(Data::parse), [Some(Data::MayTrain), Some(Data::MayKeep), None]);
     }
 
     #[test]

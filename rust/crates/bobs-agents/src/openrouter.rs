@@ -37,7 +37,7 @@ impl<'a> OpenRouter<'a> {
     /// `key` is a file with what [`key_file`] made.
     pub fn new(settings: &'a bobs_proto::OpenRouter, key: &'a Path) -> Result<Self, String> {
         if !is_model(&settings.model) {
-            return Err("say which model, by its name at OpenRouter, such as qwen/qwen3.5-122b".into());
+            return Err("say which model, by its name at OpenRouter, such as deepseek/deepseek-v4.1-flash-1214".into());
         }
         if !key.is_file() {
             return Err("there's no OpenRouter key yet. Save yours with `bobs key openrouter`".into());
@@ -51,17 +51,19 @@ impl<'a> OpenRouter<'a> {
         let (model, private) = (&done.model, done.data == Data::KeepNothing);
         let about = self.get(&format!("models/{model}/endpoints"))?;
         let list = if private { self.get(KEEP_NOTHING)? } else { Value::Null };
-        let all = || items(&about["endpoints"]);
-        // Without this, someone could think that nobody runs it.
-        let anyway = |open: bool| if private && open { ". If they may keep it, add --may-keep" } else { "" };
+        // Without this, someone could think that nobody runs it. Only if it would help.
+        let open = private && items(&about["endpoints"]).any(|e| self.allows(e) && calls_tools(e));
+        let anyway = if open { ". If they may keep it, add --may-keep" } else { "" };
         let sent = if private { " without keeping what it's sent" } else { "" };
-        let mut ours: Vec<_> = if private { items(&list).filter(|e| e["model_id"] == model.as_str()).collect() } else { all().collect() };
+        // For the others, no list says who does what with the work. OpenRouter goes by the card's choice with each question.
+        let mut ours: Vec<_> =
+            if private { items(&list).filter(|e| e["model_id"] == model.as_str()).collect() } else { items(&about["endpoints"]).collect() };
         if ours.is_empty() {
-            return Err(format!("no provider runs {model}{sent}{}", anyway(all().next().is_some())));
+            return Err(format!("no provider runs {model}{sent}{anyway}"));
         }
         ours.retain(|e| self.allows(e));
         if ours.is_empty() {
-            return Err(format!("none of the providers you allow runs {model}{sent}{}", anyway(all().any(|e| self.allows(e)))));
+            return Err(format!("none of the providers you allow runs {model}{sent}{anyway}"));
         }
         ours.retain(|e| calls_tools(e));
         if ours.is_empty() {
@@ -85,10 +87,11 @@ impl<'a> OpenRouter<'a> {
             ours.entry(e["model_id"].as_str().unwrap_or_default()).or_default().push(e);
         }
         let offer = |m: &Value| {
-            let id = m["id"].as_str().filter(|id| is_model(id))?;
+            // Those that end like this are for questions that may take hours.
+            let id = m["id"].as_str().filter(|id| is_model(id) && !id.ends_with(":batch"))?;
             let (context, kept) = if private {
                 let ours = ours.get(id)?;
-                (smallest(ours.iter().copied()), ours.iter().all(|e| e["safety_retention"] == true))
+                (smallest(ours.iter().copied()), ours.iter().any(|e| e["safety_retention"] == true))
             } else {
                 // There's no list that says who runs each of these. It's looked up once one is chosen.
                 (calls_tools(m).then(|| m["context_length"].as_u64())?, false)

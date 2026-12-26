@@ -88,7 +88,7 @@ Cards from before keep the limit they had. `bobs cards` shows which ones have on
 
 ### Swapping the model
 
-Press `w` on a card for the models it can have, and Enter to swap. The agents are asked themselves, so the list is what your account and version offer now. For a model of your own it shows what its server has, and other servers on this computer. For a card at OpenRouter it shows [those that can get the work](#openrouter), with what they cost. The last row is for a model that isn't listed, or a server on another computer.
+Press `w` on a card for the models it can have, and Enter to swap. The agents are asked themselves, so the list is what your account and version offer now. For a model of your own it shows what its server has, and other servers on this computer. For a card at OpenRouter it shows [those that can get the work](#who-gets-your-work), with what they cost. The last row is for a model that isn't listed, or a server on another computer.
 
 - A swap counts **in all projects**. To have two models side by side, add a second card.
 - Chats, roles and priority stay. A card that's working finishes its turn with the old model and reads your next message with the new one.
@@ -104,10 +104,12 @@ From the command line, `bobs model claude` lists them and `bobs model claude hai
 A card can run on a model at [OpenRouter](https://openrouter.ai). It works like a model of your own, in the same sandbox, but costs credits. So it starts at priority 50, after what's free.
 
 ```sh
-bobs key openrouter                                   # paste your key; it isn't shown
-bobs card add openrouter --model qwen/qwen3.5-122b    # or on the board: press a, last row, "openrouter qwen/qwen3.5-122b"
-bobs card add openrouter careful --model qwen/qwen3.5-122b --effort high --providers fireworks/us,together/us
+bobs key openrouter    # paste your key; it isn't shown
+bobs card add openrouter --model deepseek/deepseek-v4.1-flash-1214
+bobs card add openrouter careful --model deepseek/deepseek-v4.1-flash-1214 --effort high --providers fireworks/us,together/us
 ```
+
+On the board: press `a`, go to the last row, and type `openrouter deepseek/deepseek-v4.1-flash-1214`. Models come and go, so look at [OpenRouter's list](https://openrouter.ai/models) for one that you like.
 
 - **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read, and never in a chat, a card or a project. Models in bobs' sandbox can't see it, and Antigravity isn't allowed to read it. Claude Code and Codex can read what you can, so bobs can't keep it from them.
 - **What a model can take,** its context and whether it sees images, comes from OpenRouter. If its providers differ, the smallest context counts. `--context` sets something else.
@@ -121,21 +123,27 @@ That's everything the model gets to see: your messages, the files it opens, the 
 
 | | Providers may keep it | and train on it |
 |---|---|---|
-| without an option, or `--keep-nothing` | no | no |
+| without an option, or `--keep-nothing` | no, with [one exception](#not-quite-nothing) | no |
 | `--may-keep` | yes | no |
 | `--may-train` | yes | yes |
 
 Some models only run at providers that keep what they're sent. If you pick one, bobs says so, and it's your choice:
 
 ```sh
-bobs card add openrouter opus --model anthropic/claude-opus-5.6 --may-keep    # on the board: "openrouter anthropic/claude-opus-5.6 --may-keep"
-bobs model opus qwen/qwen3.5-122b --keep-nothing                              # take it back, with a model that works without it
+bobs card add openrouter opus --model anthropic/claude-opus-5.6 --may-keep
+bobs model opus deepseek/deepseek-v4.1-flash-1214 --keep-nothing    # take it back, with a model that works without it
 ```
 
-- It counts for this card only, and shows behind its model everywhere. It stays when you swap the model.
-- bobs passes your choice on, and goes by what OpenRouter says about its providers. Your privacy settings there count too, if they're stricter.
-- **Not quite nothing:** some providers that count as keeping nothing may still keep your work for a while, any of it, to look for abuse. OpenRouter calls that Safety Retention, and allows it unless you choose "ZDR only" in your [privacy settings](https://openrouter.ai/settings/privacy) there. bobs can't do that for you. Then some models, such as most of Google's, no longer work without `--may-keep`.
+On the board, type the option after the model.
+
+- It counts for this card only, and shows wherever the card does. It stays when you swap the model. A card that's working finishes its turn as it began.
+- bobs passes your choice on, and goes by what OpenRouter says about its providers. If your privacy settings there are stricter, those count: no option here gets around them.
+- With one of these options, the list for swapping shows every model that can call tools. OpenRouter doesn't say beforehand which of them your choice, or your `--providers`, leaves out.
 - **`--providers`** narrows it down further, to the ones you name, as OpenRouter writes them. A name such as `fireworks` includes all of its variants. If no provider is left, bobs says so instead of using another.
+
+##### Not quite nothing
+
+Some providers that count as keeping nothing may still keep your work for a while, any of it, to look for abuse. OpenRouter calls that Safety Retention. Most accounts allow it, unless you choose "ZDR only" in your [privacy settings](https://openrouter.ai/settings/privacy) there. bobs can't do that for you. After that, some models no longer work, such as most of Google's. bobs can't see that setting, so it only shows at the first message. In the list for swapping, models that this can happen to say "may be kept to look for abuse".
 
 ## Roles and priority
 

@@ -5,7 +5,7 @@ use crate::show::Show;
 use crate::{about, daemon, doctor, import, jobs, key, service, skills};
 use bobs_proto::{
     Card, CardKind, Data, EndState, ModelOffer, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat,
-    Subscription, What, printable, short_name,
+    Subscription, What, has_secret, printable, short_name,
 };
 use bobs_store::Paths;
 use std::path::Path;
@@ -27,7 +27,8 @@ bobs - AI agents that work on your projects
        [--model M] [--program PATH]
   bobs card add openrouter [NAME]    add a model at OpenRouter, paid from your credits
        --model M [--providers A,B]   only these providers may run it
-       [--may-keep | --may-train]    let them keep your work, or also train on it; without it, they keep nothing
+       [--may-keep | --may-train]    let them keep your work, or also train on it, instead of only
+                                     asking those that count as keeping nothing
        [--effort E] [--context N] [--vision] [--max-tokens N] [--program PATH]
   bobs card add URL [NAME]           add a model server, such as http://127.0.0.1:8001/v1
        [--model M] [--context N] [--vision]
@@ -162,6 +163,8 @@ pub fn run(arguments: &[String]) -> Done {
             let folder = folder.and_then(|f| f.into_os_string().into_string().ok());
             bobs_tui::run(Arc::new(client), open, folder)?;
         }
+        // Such as a key after a misspelled `bobs key`. It must not come back in what's printed.
+        _ if has_secret(&arguments.join(" ")) => return Err(format!("no such command: {command}. Try `bobs help`")),
         _ => return Err(format!("no such command: {}. Try `bobs help`", arguments.join(" "))),
     }
     Ok(ExitCode::SUCCESS)
@@ -278,7 +281,7 @@ fn model(paths: Paths, arguments: &[String]) -> Result<(), String> {
         return Err("what providers may do with your work can only be chosen for a card at OpenRouter".into());
     }
     if data.is_some() && given.rest.len() < 2 {
-        return Err(format!("say the model too, also if it stays the same: bobs model {name} MODEL --may-keep"));
+        return Err(format!("say the model too, also if it stays the same: bobs model {name} MODEL and then the option"));
     }
     let offers = || match client.ask(&Request::CardModels { card: name.clone() })? {
         Reply::CardModels { offers } => Ok(offers),
@@ -383,7 +386,7 @@ fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
     let data = given.data()?;
     // Whoever says who may see the work must not be ignored.
     if what != "openrouter" && (data.is_some() || given.value("providers").is_some() || given.value("effort").is_some()) {
-        return Err("--providers, --effort, --may-keep and --may-train are for cards at OpenRouter".into());
+        return Err("--providers, --effort, --may-keep, --may-train and --keep-nothing are for cards at OpenRouter".into());
     }
     let client = Client::start(paths)?;
     let own = || Subscription { model: given.value("model").map(Into::into), program: given.value("program").map(Into::into) };
@@ -392,7 +395,7 @@ fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
         "codex" => ("codex".into(), CardKind::Codex(own())),
         "antigravity" | "agy" => ("antigravity".into(), CardKind::Antigravity(own())),
         "openrouter" => {
-            let model = given.value("model").ok_or("say which model: --model qwen/qwen3.5-122b")?;
+            let model = given.value("model").ok_or("say which model: --model deepseek/deepseek-v4.1-flash-1214")?;
             // As OpenRouter writes them. An empty list would mean all of them.
             let name = |p: &str| Some(p.trim().trim_end_matches('/').to_lowercase()).filter(|p| !p.is_empty());
             let providers: Vec<_> = given.value("providers").unwrap_or_default().split(',').filter_map(name).collect();

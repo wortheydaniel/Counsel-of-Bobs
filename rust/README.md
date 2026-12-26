@@ -92,7 +92,7 @@ What each kind of agent can reach:
 | Claude Code | **whatever you can: it isn't in a sandbox** | whatever you can |
 
 - Agents run commands and change files without asking first.
-- Claude Code, Codex and Antigravity use your own accounts, and send what they work on to those companies. A model at OpenRouter sends it to OpenRouter and the provider that runs the model. You choose [what providers may do with it](docs/USING.md#who-gets-your-work); without that, only those get it that count as keeping nothing. Your own models don't.
+- Claude Code, Codex and Antigravity use your own accounts, and send what they work on to those companies. A model at OpenRouter sends it to OpenRouter and the provider that runs the model. You choose [what providers may do with it](docs/USING.md#who-gets-your-work). If you don't, it only goes to those that OpenRouter counts as keeping nothing. Your own models don't.
 - Google [allows other programs to run `agy`](https://antigravity.google/docs/faq), but not to use its login themselves or to share an account. bobs only starts `agy`. Terms change, so look at them now and then.
 - A skill steers every agent that reads it, and Claude Code runs a skill's scripts with your permissions. So read one before you approve it. Skills are stored in `skills/` in this repo: **once you push it, anyone who can see the repo can read them**.
 - What agents remember goes to every agent in that project, Claude Code too. A model of your own could pick up something bad from the internet and write it there, so look at the memory (`m`) now and then.
