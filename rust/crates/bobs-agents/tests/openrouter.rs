@@ -378,4 +378,9 @@ fn the_option_is_only_named_where_it_helps() {
     assert!(
         !why(&["acme"], able).contains("--may-keep") && !why(&[], unable).contains("--may-keep") && !why(&[], "").contains("--may-keep")
     );
+    // Also when those that keep nothing can't call tools, but one that keeps it can.
+    let mut f = lists();
+    (f.settings.model, f.settings.providers) = ("acme/llama-9b".into(), vec!["other".into(), "keeper".into()]);
+    let refusal = f.with(|o| o.complete()).unwrap_err();
+    assert!(refusal.contains("can't call tools") && refusal.contains("--may-keep"), "{refusal}");
 }
