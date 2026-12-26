@@ -657,3 +657,15 @@ fn a_model_without_tools_isnt_told_to_use_one() {
     assert_eq!(end.text, "ok");
     assert!(!asked[1].contains("tool") && !asked[1].contains("files"), "{}", asked[1]);
 }
+
+#[test]
+fn everyone_is_told_to_take_care_but_only_who_works_gets_the_rules_for_it() {
+    let told = |f: &Fixture| f.model.asked.lock().unwrap()[0][0].text().to_string();
+    let works = Fixture::new(vec![say("done")]);
+    works.run("go");
+    let (talks, ..) = talk_on(vec![say("ok")]);
+    for (text, rules) in [(told(&works), true), (told(&talks), false)] {
+        assert!(text.contains("Never invent facts") && text.contains("spend money"), "{text}");
+        assert_eq!(text.contains("BLOCKED:"), rules, "{text}");
+    }
+}

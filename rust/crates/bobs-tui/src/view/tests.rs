@@ -1063,16 +1063,17 @@ fn hints_are_whole_and_a_bare_enter_stays_with_the_guide() {
 
 #[test]
 fn what_you_are_looking_at_isnt_taken_over() {
-    for key in ["s", "a"] {
+    for key in ["s", "a", "r"] {
         let (mut app, _) = with_guide(150, true);
         app.on(Msg::Key(Key::Esc));
+        app.row = 0;
         keys(&mut app, key);
         let mut all = app.overview.clone();
         let project = Project { name: "garden".into(), ..all.projects[0].project.clone() };
         all.projects.push(ProjectState { project, ..all.projects[0].clone() });
         app.on(Msg::Event(0, Event { time: NOW + 1, ..event(1, "claude", true, What::Opened { project: "garden".into() }) }));
         assert_eq!(app.on(Msg::Overview(all)), []);
-        assert!(app.project.is_none() && (app.skills.is_some() || app.browser.is_some()), "{key}");
+        assert!(app.project.is_none() && (app.skills.is_some() || app.browser.is_some() || app.confirm.is_some()), "{key}");
     }
 }
 

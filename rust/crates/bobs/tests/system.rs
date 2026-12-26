@@ -1536,7 +1536,7 @@ fn a_message_sent_before_the_question_is_no_answer_to_it() {
     f.ok(&["guide", "no thanks"]);
     busy.wait().unwrap();
     let asked = fs::read_to_string(f.top.join("asked")).unwrap();
-    assert!(asked.contains("no thanks\n\n(This is from bobs, not your owner. Nothing has been set up yet."), "{asked}");
+    assert!(asked.contains("no thanks\n\n(Your owner's message ends here, and this is from bobs. Nothing has been set up yet."), "{asked}");
     f.ok(&["guide", "yes"]);
     assert_eq!(f.ok(&["projects"]).lines().count(), 1);
 }
@@ -1558,13 +1558,18 @@ fn a_setup_that_fails_leaves_no_new_card_behind() {
 #[test]
 fn a_folder_that_cannot_be_looked_into_is_asked_about() {
     use std::os::unix::fs::PermissionsExt;
-    let f = guided(|top, _| format!("PROJECT notes: {top}/locked\nCARDS qwen (lead)"));
+    let f = guided(|top, last| {
+        // Written in a roundabout way, it's still that folder.
+        let folder = if last.starts_with("notes") { "locked" } else { "gone/../locked" };
+        format!("PROJECT notes: {top}/{folder}\nCARDS qwen (lead)")
+    });
     let locked = f.top.join("locked");
     fs::create_dir(&locked).unwrap();
     fs::write(locked.join("mine.txt"), "x").unwrap();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     assert!(f.ok(&["guide", "notes"]).contains("There are files in "));
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(f.ok(&["guide", "the other way"]).contains("There are files in ") && !f.top.join("gone").exists());
 }
 
 #[test]
@@ -1578,6 +1583,13 @@ fn a_folder_that_cannot_be_is_refused_before_bobs_asks() {
     assert!(f.fails(&["guide", "behind a link"]).contains("overlaps with the project shop"));
     assert!(f.fails(&["guide", "with bobs' own files"]).contains("own files"));
     assert!(!f.top.join("shop/sub").exists() && !f.top.join("home/data/sub").exists());
+    // By hand, too, and in a roundabout way.
+    for (folder, why) in [("gone/../shop/sub", "overlaps"), ("gone/../home/data/sub", "own files"), ("link/../shop/./sub", "overlaps")] {
+        let project = json!({"name": "sub", "folder": f.top.join(folder), "off": [], "seats": {}, "skills": [], "skills_off": []});
+        let said = ask(&f, &json!({"do": "add_project", "project": project, "create": true})).to_string();
+        assert!(said.contains(why), "{folder}: {said}");
+    }
+    assert!(!f.top.join("shop/sub").exists() && !f.top.join("home/data/sub").exists() && !f.top.join("gone").exists());
     assert_eq!((f.ok(&["projects"]).lines().count(), f.ok(&["cards"]).lines().count()), (1, 2));
 }
 

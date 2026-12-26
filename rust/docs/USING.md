@@ -20,7 +20,7 @@ When it's set up, the project opens by itself, unless you're typing. You can als
 - **What it can look at:** Claude Code and models on a server or at OpenRouter get no tools here, so nothing but what's in the chat. Codex and Antigravity always have some, so they could look at files, but not change any.
 - **What it starts from:** what you don't mention is as in the project you used last.
 - **When it needs your yes:** if a new project's folder has files in it, because the agents there can change them; if a card would be added; or if the team, the roles or the skills of a project that's there would change. bobs asks once, about all of it.
-- **If you answer something else than `yes`** (or `ok`, `sure`, `go ahead`), nothing is set up, and a later `yes` doesn't start it either. But it's kept as a draft, so you can just say what should be different, such as "use qwen, not claude". bobs forgets drafts and what it asked when it's restarted or you clear the chat.
+- **Your yes** can be `yes`, `y`, `ok`, `sure` or `go ahead`. If you answer something else, nothing is set up, and a later `yes` doesn't start it either. But it's kept as a draft, so you can just say what should be different, such as "use qwen, not claude". All of that is forgotten when bobs is restarted or you clear the chat, and switching the guide off turns a question into a draft.
 - **What it costs:** the same as other messages to that card. With a card at OpenRouter, that's money each time.
 
 With nothing typed, the arrow keys go to the list. Esc shows the other keys, and `t` goes back to the guide. From the command line: `bobs guide "I want a small website for my garden"`.

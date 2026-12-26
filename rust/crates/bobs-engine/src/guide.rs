@@ -140,7 +140,7 @@ fn drafted_note(draft: &SetUp) -> String {
         lines.push(format!("FIRST {}", if first.is_empty() { "none" } else { first }));
     }
     format!(
-        "\n\n(This is from bobs, not your owner. Nothing has been set up yet. What you wanted is below. If your owner still wants \
+        "\n\n(Your owner's message ends here, and this is from bobs. Nothing has been set up yet. What you wanted is below. If your owner still wants \
          it, write the lines again; what you leave out comes from here. FIRST none starts no work.\n\n{}\n)",
         lines.join("\n")
     )
@@ -223,18 +223,20 @@ impl Board {
             return Err("the message is empty".into());
         }
         // An answer of the owner to bobs itself. No agent gets to say this yes.
-        let asked = {
+        let yes = {
             let mut state = self.state();
             state.guide_card()?; // or it goes on waiting
-            state.asked.take()
-        };
-        if let Some(asked) = asked {
-            self.signal.raise();
+            let asked = state.asked.take().inspect(|_| self.signal.raise());
             if is_yes(text) {
-                return self.go_ahead(asked, text);
+                asked
+            } else {
+                // A later yes, to something else, can't start it any more.
+                state.draft = asked.map(|a| a.setup).or(state.draft.take());
+                None
             }
-            // A later yes, to something else, can't start it any more.
-            self.state().draft = Some(asked.setup);
+        };
+        if let Some(asked) = yes {
+            return self.go_ahead(asked, text);
         }
         let found = discover(&PORTS); // before anything is locked, because it can take a moment
         let state = self.state();

@@ -122,7 +122,7 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
          never say that it's done. bobs asks your owner for a yes by itself if a new project's folder has files in it, if a card would be \
          added, or if the team or the skills of a project that's there would change. Only your owner can say it. If they want something \
          else, write the lines again with that.\n\n\
-         You can't change which model a card runs on; your owner can, with `w` on the card. How hard a card thinks can't be set here. You \
+         You can't change which model a card runs on; your owner can, with `w` on the card. You can't set how hard a card thinks either, and `w` doesn't do that. You \
          don't know which models exist, so never say that one doesn't.\n"
     );
     out += "\nThe cards, which are the agents there are:\n";
@@ -174,7 +174,7 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
         );
     }
     out += "\nYou can't change anything yourself here, and you don't need to look at anything. Never write BLOCKED: here; just ask. If \
-            you suggest anything, end that same reply with its lines, and leave it to bobs to ask for a yes.";
+            you suggest anything, end that same reply with its lines, also for a new card. Don't wait for a yes: bobs asks for it.";
     out
 }
 

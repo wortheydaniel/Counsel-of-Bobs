@@ -78,11 +78,16 @@ fn is_closing_fence(line: &str) -> bool {
     line.len() >= 3 && line.bytes().all(|b| b == b'`')
 }
 
-/// Whether the setup starts at this line. A heading such as PROJECT PLAN is only talk.
+/// Whether the setup starts at this line. A heading such as PROJECT PLAN: START SMALL is only talk.
 fn starts(line: &str) -> bool {
-    word(line).filter(|(w, ..)| matches!(*w, "ADD" | "PROJECT")).is_some_and(|(_, rest, open)| {
+    word(line).is_some_and(|(what, rest, open)| {
         let (name, on) = named(rest, open);
-        valid_name(&name) && (!on.is_empty() || rest.contains(&name))
+        let meant = match what {
+            "ADD" => !on.is_empty(),
+            "PROJECT" => on.starts_with(['~', '/']),
+            _ => return false,
+        };
+        valid_name(&name) && (meant || rest.contains(&name))
     })
 }
 
@@ -119,6 +124,9 @@ impl SetUp {
                 "PROJECT" if !s.project.is_empty() => return Err("only one project at a time".into()),
                 "PROJECT" => {
                     let (name, folder) = named(rest, open);
+                    if folder.is_empty() && !rest.contains(&name) {
+                        continue; // a heading
+                    }
                     s.project = name;
                     s.folder = Some(folder.to_string()).filter(|f| !f.is_empty());
                 }
@@ -139,7 +147,8 @@ impl SetUp {
                         more.pop();
                     }
                     let text = more.join("\n").trim().to_string();
-                    s.first = Some(if text.eq_ignore_ascii_case("none") { String::new() } else { text });
+                    s.first =
+                        Some(if text.trim_matches(WRAP).trim_end_matches('.').eq_ignore_ascii_case("none") { String::new() } else { text });
                 }
             }
         }
@@ -157,7 +166,8 @@ fn cards(text: &str) -> Result<Vec<(String, Vec<Role>)>, String> {
     let mut out = Vec::new();
     for part in text.split(split) {
         let (name, roles) = part.split_once(['(', ':']).unwrap_or((part, ""));
-        let name = name.trim_matches(WRAP).trim_start_matches("and ").trim_matches(WRAP).to_lowercase();
+        let name = name.trim_matches(WRAP).to_lowercase();
+        let name = name.strip_prefix("and ").unwrap_or(&name).trim_matches(WRAP).to_string();
         if name.is_empty() {
             continue;
         }
@@ -208,7 +218,9 @@ mod tests {
         assert!(SetUp::read("PROJECT a\nCARDS qwen (boss)").unwrap_err().contains("boss"));
         assert!(SetUp::read("PROJECT a\nPROJECT b").is_err());
         assert!(SetUp::read("PROJECT a\nCARDS qwen (lead), qwen (worker)").unwrap_err().contains("twice"));
-        assert_eq!(SetUp::read("PROJECT a\nFIRST none").unwrap().first.as_deref(), Some(""));
+        for none in ["none", "None.", "\"none\""] {
+            assert_eq!(SetUp::read(&format!("PROJECT a\nFIRST {none}")).unwrap().first.as_deref(), Some(""), "{none}");
+        }
     }
 
     #[test]
@@ -246,7 +258,7 @@ mod tests {
     #[test]
     fn the_lines_are_found_however_a_model_writes_them() {
         for lines in [
-            "1. PROJECT blog: ~/code/blog\n2. CARDS claude (lead), and qwen (worker)\n3. FIRST Write.",
+            "1. PROJECT blog: ~/code/blog\n2. CARDS claude (lead), AND qwen (worker)\n3. FIRST Write.",
             "2) **PROJECT blog:** ~/code/blog\n• CARDS \"claude\" (lead), qwen (worker)\n**FIRST:** Write.",
             "PROJECT\tblog: \"~/code/blog\"\nCARDS\tclaude (lead), 'qwen' (worker)\nFIRST\tWrite.",
             "PROJECT \"blog\" ~/code/blog\nCARDS claude (lead), qwen (worker)\nFIRST Write.",
@@ -258,9 +270,15 @@ mod tests {
             let team: Vec<_> = s.cards.unwrap().into_iter().map(|(name, _)| name).collect();
             assert_eq!((team, s.first.as_deref()), (vec!["claude".to_string(), "qwen".into()], Some("Write.")), "{lines}");
         }
-        for talk in ["I'd suggest this:\nPROJECT PLAN\n\nIt fits.", "## PROJECT SETUP\nFirst, a name.", "PROJECT Overview"] {
+        for talk in [
+            "I'd suggest this:\nPROJECT PLAN\n\nIt fits.",
+            "## PROJECT SETUP\nFirst, a name.",
+            "PROJECT Overview",
+            "1. PROJECT PLAN: start small\nOK?",
+        ] {
             assert_eq!(split_setup(talk), (talk, ""));
         }
+        assert_eq!(SetUp::read("ADD helper: codex\nPROJECT PLAN").unwrap().project, "");
         assert!(SetUp::read("PROJECT blog\nCARDS claude (lead),\nqwen (worker)").unwrap_err().contains("one line"));
     }
 

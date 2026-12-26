@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::mem::discriminant;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -242,6 +242,7 @@ impl Board {
         }
         let folder = can_be_project(&self.home.paths, &folder)?;
         project.folder = folder.to_str().ok_or("the folder's name isn't valid text")?.to_string();
+        self.free_folder(state, &project)?; // and again, now that it's there
         let place = Place::open(project.clone(), &self.home.paths, self.signal.clone()).map_err(|e| e.to_string())?;
         self.save_projects(state, Some(&project))?;
         state.projects.insert(project.name, Arc::new(place));
@@ -784,11 +785,17 @@ pub fn can_be_project(paths: &Paths, folder: &Path) -> Result<PathBuf, String> {
 
 /// Where a folder really is, not what a link is called. It may not be there yet.
 pub fn real(folder: &Path) -> PathBuf {
-    match (folder.canonicalize(), folder.parent(), folder.file_name()) {
-        (Ok(folder), ..) => folder,
-        (_, Some(parent), Some(name)) => real(parent).join(name),
-        _ => folder.into(),
+    let mut out = PathBuf::new();
+    for part in folder.components() {
+        if part == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(part);
+            // At each step, because `..` after a link is where the link leads.
+            out = out.canonicalize().unwrap_or(out);
+        }
     }
+    out
 }
 
 /// `folder` is a real path.

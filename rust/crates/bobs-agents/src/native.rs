@@ -5,7 +5,7 @@
 
 use crate::tools::{Tools, list};
 use crate::watch::Watch;
-use crate::{End, Host, RULES, Turn, history};
+use crate::{CARE, End, Host, RULES, Turn, history};
 use bobs_models::{Answer, Ask, Error, Message, Model, Piece, Role};
 use bobs_proto::json::{Value, json};
 use bobs_proto::{EndState, Stop, What};
@@ -79,7 +79,7 @@ impl NativeLoop<'_> {
             return turn.told();
         }
         format!(
-            "{}\n\n{}\n\n{RULES}\n\n\
+            "{}\n\n{}\n\n{RULES}\n{CARE}\n\n\
              Work with your tools, and reply WITHOUT a tool call only when everything is done. Each command must finish within {} seconds. \
              Keep printed output short, because all of it stays in your context.",
             turn.about,

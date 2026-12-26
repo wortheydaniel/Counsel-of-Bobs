@@ -365,7 +365,7 @@ impl App {
         let name = self.ready.take().unwrap_or_default();
         self.row = at;
         // Not while you're typing, or looking at something else.
-        let busy = self.skills.is_some() || self.browser.is_some() || self.picker.is_some();
+        let busy = self.skills.is_some() || self.browser.is_some() || self.picker.is_some() || self.confirm.is_some();
         if busy || self.prompt.as_ref().is_some_and(|p| !p.text.is_empty()) {
             self.say(format!("{name} is ready. You can open it in the list."), true);
             return Vec::new();
