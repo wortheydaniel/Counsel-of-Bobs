@@ -227,11 +227,16 @@ impl Board {
         if matches!(card.name.as_str(), EVERYONE | "you") {
             return Err(format!("a card can't be called {}", card.name));
         }
-        complete(&mut card.kind, &self.home.paths)?;
+        let free = |state: &State| {
+            let taken = state.cards.iter().any(|c| c.name == card.name);
+            if taken { Err(format!("there's already a card called {}", card.name)) } else { Ok(()) }
+        };
+        free(&self.state())?; // finding out what a model can take may take a while, for nothing if the name is taken
+        let mut kind = card.kind.clone();
+        complete(&mut kind, &self.home.paths)?;
         let mut state = self.state();
-        if state.cards.iter().any(|c| c.name == card.name) {
-            return Err(format!("there's already a card called {}", card.name));
-        }
+        free(&state)?;
+        card.kind = kind;
         card.lead = state.cards.is_empty(); // the first one leads until you say otherwise
         let mut cards = state.cards.clone();
         cards.push(card);
@@ -241,11 +246,14 @@ impl Board {
     /// Have a card run on something else of the same kind. What it's doing goes on as it began; its next turn is
     /// with the new one.
     pub fn change_card(&self, name: &str, mut kind: CardKind) -> Result<(), String> {
+        // Another kind of agent couldn't go on with its chats.
+        if discriminant(&self.state().card(name)?.kind) != discriminant(&kind) {
+            return Err("only the model of a card can change; for another agent, add a card".into());
+        }
         complete(&mut kind, &self.home.paths)?;
         let mut state = self.state();
         let mut cards = state.cards.clone();
         let card = cards.iter_mut().find(|c| c.name == name).ok_or_else(|| format!("there's no card called {name}"))?;
-        // Another kind of agent couldn't go on with its chats.
         if discriminant(&card.kind) != discriminant(&kind) {
             return Err("only the model of a card can change; for another agent, add a card".into());
         }
