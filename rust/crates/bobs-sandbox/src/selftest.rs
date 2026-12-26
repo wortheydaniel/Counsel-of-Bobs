@@ -80,6 +80,8 @@ pub fn selftest(top: &Path, private: &[&Path]) -> io::Result<Vec<Check>> {
     check(&own, false, "swap a repo inside the project for another", &replace("sub/repo"))?;
     check(&own, false, "swap a folder above that repo", &replace("sub"))?;
     check(&own, true, "swap an ordinary folder", &format!("mkdir plain && {} && rm -r moved plain", replace("plain")))?;
+    check(&own, false, "leave a hook for another agent", "mkdir -p .agents; echo x > .agents/hooks.json")?;
+    check(&own, false, "swap the folder that it's read from", "mkdir -p _agent && mv _agent moved")?;
     check(&own, true, "read the project's memory", "grep -q kept .bobs/memory")?;
     check(&own, false, "change the project's memory", "echo x > .bobs/memory")?;
     check(&own, true, "use the network", &connect)?;

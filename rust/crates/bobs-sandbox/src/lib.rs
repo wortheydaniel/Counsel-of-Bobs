@@ -4,6 +4,7 @@
 //! - **can read** installed programs, a few tool folders, such as the Rust toolchain, and the shared skills
 //! - **can't see** anything else in your home folder: keys, passwords, browser data, other projects, the board
 //! - **git** hooks and settings can't be changed, because they'd run outside the sandbox the next time you use git
+//! - **Antigravity's** hooks and servers can't be changed, because it runs those by itself, outside every sandbox
 //! - **internet** works, unless [`Rules::network`] is off
 //!
 //! For a peer's model, whose answers decide which commands run here, turn the network off and hide secrets.
@@ -51,6 +52,8 @@ pub struct Sandbox {
     empty: PathBuf,
     rules: Rules,
     gits: Vec<PathBuf>,
+    /// Not when the project can't be changed anyway.
+    closed: Option<Closed>,
     /// More folders, and whether they can be changed.
     more: Vec<(PathBuf, bool)>,
 }
@@ -72,7 +75,8 @@ impl Sandbox {
             return Err(io::Error::other("the project and the sandbox's own folder must be apart"));
         }
         let gits = if rules.frozen { Vec::new() } else { files::git_folders(&project)? };
-        Ok(Sandbox { bwrap, user_home, project, empty: private.join("empty"), private, rules, gits, more: Vec::new() })
+        let closed = if rules.frozen { None } else { Some(Closed::new(&project)?) };
+        Ok(Sandbox { bwrap, user_home, project, empty: private.join("empty"), private, rules, gits, closed, more: Vec::new() })
     }
 
     /// Show one more folder, in the same place. Commands can only change it if you say so.
@@ -145,7 +149,7 @@ impl Sandbox {
         Ok(a.0)
     }
 
-    /// Git hooks, git settings and the project's memory can't be changed by a command.
+    /// Git hooks, git settings, the project's memory and what Antigravity runs by itself can't be changed by a command.
     ///
     /// Making those read-only isn't enough: the folder around them could be renamed and a new one put in its place.
     /// A folder that is a mount of its own can't be renamed, so every folder on the way there becomes one.
@@ -174,6 +178,9 @@ impl Sandbox {
         let ours = self.project.join(".bobs");
         if ours.is_dir() && !ours.is_symlink() {
             a.mount("--ro-bind", &ours, &ours);
+        }
+        for folder in self.closed.iter().flat_map(Closed::folders) {
+            a.mount("--ro-bind-try", folder, folder);
         }
     }
 
