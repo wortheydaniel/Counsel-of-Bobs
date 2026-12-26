@@ -374,7 +374,8 @@ fn an_idle_daemon_of_another_build_is_replaced() {
     assert_ne!(daemon_of(&f), old);
 }
 
-/// A daemon that speaks an older protocol, and answers `Status` with this list of what's running.
+/// A daemon that speaks an older protocol, and answers `Status` with this list of what's running. One with 9 gives a card
+/// without a limit on its answers the old one back.
 fn old_daemon(f: &Fixture, running: &'static str) -> Receiver<()> {
     let (stopped, told) = channel();
     f.ok(&["shutdown"]);
@@ -385,7 +386,7 @@ fn old_daemon(f: &Fixture, running: &'static str) -> Receiver<()> {
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
-            let reply = format!(r#"{{"is":"status","protocol":1,"version":"0","build":"old","running":{running}}}"#);
+            let reply = format!(r#"{{"is":"status","protocol":9,"version":"0","build":"old","running":{running}}}"#);
             let stop = line.contains("shutdown");
             let _ = (&stream).write_all((if stop { r#"{"is":"ok"}"#.into() } else { reply } + "\n").as_bytes());
             if stop {
@@ -404,7 +405,7 @@ fn a_daemon_with_an_older_protocol_is_replaced_too() {
     old.recv_timeout(Duration::from_secs(5)).expect("it was never asked to stop");
     // Its work isn't cut off, but you can choose to.
     let old = old_daemon(&f, r#"[{"unknown":"shape"}]"#);
-    assert!(f.fails(&["projects"]).contains("still working"));
+    assert!(f.fails(&["projects"]).contains("can't talk to it"));
     f.ok(&["shutdown"]);
     old.recv_timeout(Duration::from_secs(5)).expect("it was never asked to stop");
     assert!(f.ok(&["projects"]).contains("shop"));

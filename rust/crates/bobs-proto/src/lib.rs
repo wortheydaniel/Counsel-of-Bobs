@@ -25,7 +25,9 @@ use std::collections::BTreeMap;
 
 /// Goes up when a client and a daemon can no longer understand each other. `Status` with its `protocol`, `build` and
 /// `running`, and `Shutdown`, have to stay as they are, because that's how a new version replaces an old one.
-pub const PROTOCOL: u32 = 9;
+///
+/// 10: a card without `max_tokens` has no limit on its answers. Before, that meant 8,000, and an older daemon writes it down.
+pub const PROTOCOL: u32 = 10;
 
 /// The chat with all cards of a project at once. No card can have this name.
 pub const EVERYONE: &str = "everyone";
