@@ -17,6 +17,8 @@ mod term;
 mod text;
 mod view;
 
+pub use term::ask_hidden;
+
 use app::{App, Do, Msg};
 use bobs_proto::{Reply, Request};
 use std::sync::Arc;
