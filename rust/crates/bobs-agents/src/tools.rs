@@ -85,14 +85,16 @@ pub fn list(vision: bool, changes: bool) -> Value {
     Value::Array(tools)
 }
 
+/// None if the model didn't write a whole JSON object, for example because its answer was cut off.
+pub fn arguments(call: &ToolCall) -> Option<Value> {
+    json::from_str(&call.function.arguments).ok().filter(Value::is_object)
+}
+
 impl Tools<'_> {
     /// Do what the model asked. Whatever goes wrong becomes text for the model, so it can try something else.
     pub fn call(&self, id: &str, call: &ToolCall, event: &dyn Fn(What)) -> Output {
         let name = call.function.name.as_str();
-        let arguments = match json::from_str::<Value>(&call.function.arguments) {
-            Ok(v) if v.is_object() => v,
-            _ => Value::Null,
-        };
+        let arguments = arguments(call).unwrap_or_default();
         let text = |field: &str| arguments[field].as_str().unwrap_or_default();
         let detail = match name {
             "run_shell" => text("command"),

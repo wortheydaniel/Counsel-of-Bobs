@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 const NUDGE: &str =
     "(That reads like a plan, not a finished report. Do it now with tool calls. If it really is finished, send the report again.)";
 const EMPTY: &str = "(Your last reply was empty. Carry on: start with a tool call, or answer.)";
+/// How often in a row an answer may be cut off at the length limit.
+const CUTS: u32 = 6;
+const KEEPS_CUTTING: &str = "the model's answers keep hitting the length limit (max_tokens on the card)";
 const TOO_LONG: &str = "(Your answer was cut off at the length limit. Carry on in smaller pieces, and write long text to files.)";
 
 #[derive(Clone, Copy, Debug)]
@@ -135,12 +138,13 @@ impl NativeLoop<'_> {
                 talk.push(Message::assistant(answer.text.as_str(), Vec::new()));
                 if answer.cut {
                     cut += 1;
-                    if cut > 6 {
-                        return End::new(EndState::Error, "the model's answers keep hitting the length limit (max_tokens on the card)");
+                    if cut > CUTS {
+                        return End::new(EndState::Error, KEEPS_CUTTING);
                     }
                     talk.push(Message::user(TOO_LONG));
                     continue;
                 }
+                cut = 0;
                 let end = End::answer(text.as_str());
                 if end.state == EndState::Blocked {
                     return end;
@@ -158,7 +162,7 @@ impl NativeLoop<'_> {
                 continue;
             }
             empty = 0;
-            talk.push(Message::assistant(answer.text, answer.calls.clone()));
+            talk.push(Message::assistant(answer.text, history::whole(answer.calls.clone())));
             host.save(talk); // before anything runs, so a restart knows what was going on
             let mut images = Vec::new();
             for (i, call) in answer.calls.iter().enumerate() {
@@ -175,7 +179,14 @@ impl NativeLoop<'_> {
                 talk.push(Message::tool(&call.id, done.text));
                 images.extend(done.image);
             }
+            cut = if answer.cut { cut + 1 } else { 0 };
+            if cut > CUTS {
+                return End::new(EndState::Error, KEEPS_CUTTING);
+            }
             // After all the outputs, because servers want those right behind the calls.
+            if answer.cut {
+                talk.push(Message::user(TOO_LONG));
+            }
             talk.extend(images.iter().map(|data| Message::image("The image you asked for:", data)));
         }
         unreachable!("the limit on moves ends the loop")
