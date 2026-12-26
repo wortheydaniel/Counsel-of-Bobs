@@ -158,7 +158,7 @@ impl NativeLoop<'_> {
                 continue;
             }
             empty = 0;
-            talk.push(Message::assistant(answer.text, answer.calls.clone()));
+            talk.push(Message::assistant(answer.text, history::whole(answer.calls.clone())));
             host.save(talk); // before anything runs, so a restart knows what was going on
             let mut images = Vec::new();
             for (i, call) in answer.calls.iter().enumerate() {

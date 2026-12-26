@@ -29,6 +29,10 @@ impl Script {
 impl Model for Script {
     fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
         assert!(!stop.is_stopped(), "asked after it was stopped");
+        for call in ask.messages.iter().flat_map(|m| &m.tool_calls) {
+            let whole = json::from_str(&call.function.arguments).is_ok_and(|v: json::Value| v.is_object());
+            assert!(whole, "some servers refuse every conversation with this in it: {}", call.function.arguments);
+        }
         self.asked.lock().unwrap().push(ask.messages.to_vec());
         let mut replies = self.replies.lock().unwrap();
         assert!(!replies.is_empty(), "asked more often than the script expects");
@@ -205,6 +209,18 @@ fn mistakes_go_back_to_the_model() {
         assert!(output.contains(want), "{output} should say {want}");
     }
     assert_eq!((outputs.len(), fs::read_to_string(f.file("a")).unwrap().as_str()), (8, "x x"));
+}
+
+#[test]
+fn a_conversation_with_a_cut_off_call_goes_on() {
+    let f = Fixture::new(vec![say("ok")]);
+    let half = ToolCall {
+        id: "a".into(),
+        kind: "function".into(),
+        function: Function { name: "run_shell".into(), arguments: "{\"command\":\"cd /".into() },
+    };
+    *f.saved.lock().unwrap() = vec![Message::user("before"), Message::assistant("", vec![half]), Message::tool("a", "not valid")];
+    assert_eq!(f.run("go").state, EndState::Done);
 }
 
 #[test]
