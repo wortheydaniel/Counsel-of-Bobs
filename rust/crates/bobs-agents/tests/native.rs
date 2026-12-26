@@ -242,6 +242,24 @@ fn calls_that_keep_getting_cut_off_end_the_run() {
 }
 
 #[test]
+fn only_cut_offs_in_a_row_count_and_the_model_hears_of_each() {
+    let cut = |answer: Reply| answer.map(|a| Answer { cut: true, ..a });
+    // Whole text in between counts as getting somewhere too, not only a whole call.
+    let half = |i: usize| cut(calls(&[("write_file", format!("{{\"path\":\"a\",\"content\":\"try {i}"))]));
+    let plan = say("Here is what I'll do:");
+    let f = Fixture::new((0..6).map(half).chain([plan]).chain((6..12).map(half)).chain([say("ok")]).collect());
+    assert_eq!(f.run("go").state, EndState::Done);
+    // The call was whole, so its output doesn't say that something is missing.
+    let f = Fixture::new(vec![cut(shell("echo hi")), shell("true"), say("ok")]);
+    assert_eq!(f.run("go").state, EndState::Done);
+    let asked = f.model.asked.lock().unwrap();
+    let told = |messages: &[Message]| messages.iter().filter(|m| m.text().contains("cut off at the length limit")).count();
+    assert_eq!(asked.iter().map(|m| told(m)).collect::<Vec<_>>(), [0, 1, 1]);
+    let roles: Vec<_> = asked[1].iter().map(|m| m.role).collect();
+    assert_eq!(roles, [Role::System, Role::User, Role::Assistant, Role::Tool, Role::User]);
+}
+
+#[test]
 fn blocked_empty_and_unfinished_answers() {
     let f = Fixture::new(vec![say(""), say("Here is what I'll do:"), say("**BLOCKED:** which color?")]);
     assert_eq!(f.run("go").state, EndState::Blocked);
