@@ -1,6 +1,7 @@
 //! Keeping a conversation valid, and small enough for the model.
 
-use bobs_models::{Content, Message, Role};
+use crate::tools::arguments;
+use bobs_models::{Content, Message, Role, ToolCall};
 
 pub const SEEN: &str = "[an image you looked at earlier; call view_image again if you need it]";
 const CUT: &str = "[older output removed to save room; run the command again if you need it]";
@@ -40,11 +41,22 @@ pub fn shrink(messages: &mut Vec<Message>, room: usize) {
     }
 }
 
-/// Get a saved conversation ready to go on: new instructions, no old images, and an output for every tool call.
+/// Calls as they can stay in a conversation. Some servers refuse every message of one that has broken arguments in it.
+pub fn whole(mut calls: Vec<ToolCall>) -> Vec<ToolCall> {
+    for call in calls.iter_mut().filter(|c| arguments(c).is_none()) {
+        call.function.arguments = "{}".into();
+    }
+    calls
+}
+
+/// Get a saved conversation ready to go on: new instructions, no old images, no broken calls, and an output for every call.
 pub fn resume(messages: &mut Vec<Message>, system: String) {
     messages.retain(|m| m.role != Role::System);
     messages.insert(0, Message::system(system));
     drop_images(messages);
+    for m in messages.iter_mut() {
+        m.tool_calls = whole(std::mem::take(&mut m.tool_calls));
+    }
     let Some(last) = messages.iter().rposition(|m| m.role == Role::Assistant) else { return };
     let answered: Vec<_> = messages[last..].iter().filter_map(|m| m.tool_call_id.clone()).collect();
     let missing: Vec<_> =
@@ -63,7 +75,7 @@ pub fn drop_images(messages: &mut [Message]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bobs_models::{Function, ToolCall};
+    use bobs_models::Function;
 
     fn call(id: &str) -> ToolCall {
         ToolCall { id: id.into(), kind: "function".into(), function: Function { name: "run_shell".into(), arguments: "{}".into() } }

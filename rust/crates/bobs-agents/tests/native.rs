@@ -29,6 +29,10 @@ impl Script {
 impl Model for Script {
     fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
         assert!(!stop.is_stopped(), "asked after it was stopped");
+        for call in ask.messages.iter().flat_map(|m| &m.tool_calls) {
+            let whole = json::from_str(&call.function.arguments).is_ok_and(|v: json::Value| v.is_object());
+            assert!(whole, "some servers refuse every conversation with this in it: {}", call.function.arguments);
+        }
         self.asked.lock().unwrap().push(ask.messages.to_vec());
         let mut replies = self.replies.lock().unwrap();
         assert!(!replies.is_empty(), "asked more often than the script expects");
@@ -205,6 +209,51 @@ fn mistakes_go_back_to_the_model() {
         assert!(output.contains(want), "{output} should say {want}");
     }
     assert_eq!((outputs.len(), fs::read_to_string(f.file("a")).unwrap().as_str()), (8, "x x"));
+}
+
+#[test]
+fn a_conversation_with_a_cut_off_call_goes_on() {
+    let f = Fixture::new(vec![say("ok")]);
+    let half = ToolCall {
+        id: "a".into(),
+        kind: "function".into(),
+        function: Function { name: "run_shell".into(), arguments: "{\"command\":\"cd /".into() },
+    };
+    *f.saved.lock().unwrap() = vec![Message::user("before"), Message::assistant("", vec![half]), Message::tool("a", "not valid")];
+    assert_eq!(f.run("go").state, EndState::Done);
+}
+
+#[test]
+fn calls_that_keep_getting_cut_off_end_the_run() {
+    // Each one is a little different, so it doesn't look like the same thing again.
+    let half = |i: usize| {
+        let arguments = format!("{{\"path\":\"a\",\"content\":\"try {i}");
+        calls(&[("write_file", arguments)]).map(|a| Answer { cut: true, ..a })
+    };
+    let f = Fixture::new((0..7).map(half).collect());
+    let end = f.run("go");
+    assert!(end.state == EndState::Error && end.text.contains("length limit"), "{end:?}");
+    // A whole one in between shows that it gets somewhere.
+    let f = Fixture::new((0..6).map(half).chain([shell("true")]).chain((6..12).map(half)).chain([say("ok")]).collect());
+    assert_eq!(f.run("go").state, EndState::Done);
+}
+
+#[test]
+fn only_cut_offs_in_a_row_count_and_the_model_hears_of_each() {
+    let cut = |answer: Reply| answer.map(|a| Answer { cut: true, ..a });
+    // Whole text in between counts as getting somewhere too, not only a whole call.
+    let half = |i: usize| cut(calls(&[("write_file", format!("{{\"path\":\"a\",\"content\":\"try {i}"))]));
+    let plan = say("Here is what I'll do:");
+    let f = Fixture::new((0..6).map(half).chain([plan]).chain((6..12).map(half)).chain([say("ok")]).collect());
+    assert_eq!(f.run("go").state, EndState::Done);
+    // The call was whole, so its output doesn't say that something is missing.
+    let f = Fixture::new(vec![cut(shell("echo hi")), shell("true"), say("ok")]);
+    assert_eq!(f.run("go").state, EndState::Done);
+    let asked = f.model.asked.lock().unwrap();
+    let told = |messages: &[Message]| messages.iter().filter(|m| m.text().contains("cut off at the length limit")).count();
+    assert_eq!(asked.iter().map(|m| told(m)).collect::<Vec<_>>(), [0, 1, 1]);
+    let roles: Vec<_> = asked[1].iter().map(|m| m.role).collect();
+    assert_eq!(roles, [Role::System, Role::User, Role::Assistant, Role::Tool, Role::User]);
 }
 
 #[test]
