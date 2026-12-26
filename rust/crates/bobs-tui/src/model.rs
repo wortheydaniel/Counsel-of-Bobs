@@ -257,6 +257,9 @@ impl Model {
                 agent.piece(Kind::Text, &text);
                 act(agent, Action::Writing);
                 let gap = std::mem::take(&mut agent.runs[at].gap);
+                if self.guide {
+                    chat.go_on_after_note(event.run);
+                }
                 let message = chat.answer(event);
                 message.guide = self.guide;
                 if gap && !message.text.is_empty() {
@@ -318,6 +321,13 @@ impl Model {
 }
 
 impl Chat {
+    /// What the guide writes after it's heard from bobs belongs below that.
+    fn go_on_after_note(&mut self, run: RunId) {
+        if self.messages.iter().rfind(|m| m.run == run).is_some_and(|m| m.from == From::Note) {
+            self.messages.iter_mut().filter(|m| m.run == run).for_each(|m| m.open = false);
+        }
+    }
+
     /// The message that this run is writing now. A question in between starts a new one.
     fn answer(&mut self, event: &Event) -> &mut Message {
         let last = self.messages.iter().rposition(|m| m.run == event.run && matches!(m.from, From::You | From::Agent));
@@ -400,6 +410,35 @@ pub mod tests {
         assert_eq!(m.chat("qwen").last().unwrap().from, From::Problem);
         m.add(&event(0, "qwen", false, What::Cleared));
         assert_eq!(m.chat("qwen").len(), 0);
+    }
+
+    #[test]
+    fn what_the_guide_corrects_comes_after_what_was_wrong() {
+        let note = |t: &str| What::Note { text: t.into() };
+        let mut m = Model::new(true);
+        for what in [
+            asked("a shop"),
+            text("I suggest shop.\nPROJECT shop: ~/shop"),
+            note("That can't be set up."),
+            text("Then shop2.\n"),
+            text("PROJECT shop2: ~/shop2"),
+            note("shop2 is ready."),
+            ended(EndState::Done, "Then shop2."),
+        ] {
+            m.add(&event(1, "qwen", true, what));
+        }
+        let shown: Vec<_> = m.chat(EVERYONE).iter().map(|m| (m.from, m.text.lines().next().unwrap())).collect();
+        let (you, agent, note) = (From::You, From::Agent, From::Note);
+        assert_eq!(
+            shown,
+            [
+                (you, "a shop"),
+                (agent, "I suggest shop."),
+                (note, "That can't be set up."),
+                (agent, "Then shop2."),
+                (note, "shop2 is ready.")
+            ]
+        );
     }
 
     #[test]
