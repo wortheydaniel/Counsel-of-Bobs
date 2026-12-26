@@ -8,6 +8,7 @@ mod jobs;
 mod memory;
 mod roles;
 mod secret;
+mod setup;
 mod stop;
 mod text;
 
@@ -17,6 +18,7 @@ pub use roles::{Role, Seat};
 pub use secret::has_secret;
 pub use serde;
 pub use serde_json as json;
+pub use setup::{SetUp, split_setup};
 pub use stop::{Hook, Stop};
 pub use text::printable;
 
@@ -28,10 +30,15 @@ use std::collections::BTreeMap;
 ///
 /// 10: a card without `max_tokens` has no limit on its answers. Before, that meant 8,000, and an older daemon writes it down.
 /// 11: a card can be [`CardKind::OpenRouter`].
-pub const PROTOCOL: u32 = 11;
+/// 12: there's a guide, who has a chat of its own.
+pub const PROTOCOL: u32 = 12;
 
 /// The chat with all cards of a project at once. No card can have this name.
 pub const EVERYONE: &str = "everyone";
+
+/// The chat with the guide, who sets projects up with the owner. It's asked for like a project, but isn't one, and no
+/// project can have this name.
+pub const GUIDE: &str = "@guide";
 
 /// 1-32 lowercase letters, digits, `-` or `_`, starting with a letter. Safe as a file name.
 pub fn valid_name(name: &str) -> bool {
@@ -108,6 +115,10 @@ pub enum What {
     Ended {
         state: EndState,
         text: String,
+    },
+    /// The guide has set this project up, so there's something to open.
+    Opened {
+        project: String,
     },
     /// The owner cleared this chat. It isn't part of a run, and what came before stays in the file.
     Cleared,
@@ -445,6 +456,19 @@ pub enum Request {
         #[serde(default)]
         follow: bool,
     },
+    /// Tell the guide what you want to work on, or what should change. Answers like `Send`, in the chat [`GUIDE`].
+    Guide {
+        text: String,
+        /// Where the owner is, if that could become a project.
+        #[serde(default)]
+        folder: Option<String>,
+        #[serde(default)]
+        follow: bool,
+    },
+    /// Whether the board starts with the guide, or with only the list of projects.
+    Guided {
+        on: bool,
+    },
     /// Events after `after`, stored ones first, then live; without it only new ones. `recent` asks for the latest so
     /// many instead. Ends with the run if one is named.
     Watch {
@@ -642,6 +666,18 @@ pub struct Overview {
     /// The daemon's process. The agents run under it.
     #[serde(default)]
     pub daemon: u32,
+    #[serde(default)]
+    pub guide: Guide,
+}
+
+/// The one who sets projects up with the owner.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Guide {
+    /// The board starts with it.
+    pub on: bool,
+    pub running: Vec<Running>,
+    /// What it wants to set up waits for the owner's yes.
+    pub asks: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

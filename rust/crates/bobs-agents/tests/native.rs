@@ -620,3 +620,52 @@ fn an_image_is_seen_once_and_never_saved() {
     assert_eq!(f.model.asked.lock().unwrap().iter().map(images).collect::<Vec<_>>(), [0, 1, 0]);
     assert_eq!(images(&f.saved.lock().unwrap()), 0);
 }
+
+/// A turn that only has to talk, as the guide's has: no tools, and nothing it may change.
+fn talking(ask: &str) -> Turn {
+    Turn { about: "You are the guide.".into(), ask: ask.into(), talks: true, ..Turn::default() }
+}
+
+/// Runs a turn like the guide's, and says what the model got each time it was asked.
+fn talk_on(replies: Vec<Reply>) -> (Fixture, End, Vec<String>) {
+    let f = Fixture::new(replies);
+    let sandbox = Sandbox::new(&f.top.join("project"), &f.top.join("private"), Rules { frozen: true, ..Rules::default() }).unwrap();
+    let end = NativeLoop { model: &f.model, sandbox: &sandbox, settings: f.settings }.run(&talking("go"), Vec::new(), &f, &f.stop);
+    let asked = f.model.asked.lock().unwrap().iter().map(|m| m.last().unwrap().text().to_string()).collect();
+    (f, end, asked)
+}
+
+#[test]
+fn a_model_without_tools_never_gets_to_run_one() {
+    let (f, end, asked) = talk_on(vec![shell("cat a.txt"), say("I can't read it.")]);
+    fs::write(f.file("a.txt"), "secret").unwrap();
+    assert_eq!(end, End { state: EndState::Done, text: "I can't read it.".into() });
+    assert!(f.outputs().is_empty(), "nothing may run: {:?}", f.outputs());
+    assert!(!f.has(|w| matches!(w, What::ToolStarted { .. })));
+    assert_eq!(asked.len(), 2);
+    assert!(asked[1].contains("no tools"), "{}", asked[1]);
+}
+
+#[test]
+fn a_model_without_tools_isnt_told_to_use_one() {
+    // An answer that was empty, and one that was cut off at the length limit.
+    let (_, end, asked) = talk_on(vec![say(""), say("ok")]);
+    assert_eq!(end.text, "ok");
+    assert!(!asked[1].contains("tool"), "{}", asked[1]);
+    let cut = || Ok(Answer { text: "half".into(), cut: true, ..Answer::default() });
+    let (_, end, asked) = talk_on(vec![cut(), say("ok")]);
+    assert_eq!(end.text, "ok");
+    assert!(!asked[1].contains("tool") && !asked[1].contains("files"), "{}", asked[1]);
+}
+
+#[test]
+fn everyone_is_told_to_take_care_but_only_who_works_gets_the_rules_for_it() {
+    let told = |f: &Fixture| f.model.asked.lock().unwrap()[0][0].text().to_string();
+    let works = Fixture::new(vec![say("done")]);
+    works.run("go");
+    let (talks, ..) = talk_on(vec![say("ok")]);
+    for (text, rules) in [(told(&works), true), (told(&talks), false)] {
+        assert!(text.contains("Never invent facts") && text.contains("spend money"), "{text}");
+        assert_eq!(text.contains("BLOCKED:"), rules, "{text}");
+    }
+}

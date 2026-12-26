@@ -1,6 +1,6 @@
 //! Shows events as plain text. Everything from a model or a command goes through [`printable`].
 
-use bobs_proto::{EndState, Event, RunId, What, printable};
+use bobs_proto::{EndState, Event, RunId, What, printable, split_setup};
 use std::collections::BTreeMap;
 use std::io::{self, IsTerminal, StdoutLock, Write};
 
@@ -10,9 +10,18 @@ pub struct Show {
     /// Whether the cursor is at the start of a line.
     fresh: bool,
     last: Last,
-    /// More than one run can be talking. Then each answer is shown whole, with who said it.
-    names: bool,
+    chat: Chat,
     waiting: BTreeMap<RunId, String>,
+}
+
+/// Whose words these are. With only one card, they show as they come. Otherwise an answer is shown once it's whole.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Chat {
+    One,
+    /// More than one run can be talking, so it says who.
+    Several,
+    /// What the guide wants set up isn't for people. bobs says what came of it.
+    Guide,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -24,10 +33,10 @@ enum Last {
 }
 
 impl Show {
-    pub fn new(names: bool) -> Self {
+    pub fn new(chat: Chat) -> Self {
         let out = io::stdout();
         let color = out.is_terminal() && std::env::var_os("NO_COLOR").is_none();
-        Show { out: out.lock(), color, fresh: true, last: Last::Other, names, waiting: BTreeMap::new() }
+        Show { out: out.lock(), color, fresh: true, last: Last::Other, chat, waiting: BTreeMap::new() }
     }
 
     /// Part of something longer, such as an answer.
@@ -65,7 +74,8 @@ impl Show {
 
     pub fn event(&mut self, event: &Event) -> io::Result<()> {
         const DIM: &str = "2";
-        if self.names {
+        let names = self.chat == Chat::Several;
+        if self.chat != Chat::One {
             match &event.what {
                 What::Text { text } => {
                     self.waiting.entry(event.run).or_default().push_str(text);
@@ -75,18 +85,22 @@ impl Show {
                 _ => {}
             }
             let text = self.waiting.remove(&event.run).unwrap_or_default();
+            let text = if self.chat == Chat::Guide { split_setup(&text).0 } else { &text };
             if !text.trim().is_empty() {
-                self.line("1", &format!("{}:", event.agent))?;
+                if names {
+                    self.line("1", &format!("{}:", event.agent))?;
+                }
                 self.line("", text.trim())?;
             }
-            if !matches!(event.what, What::Asked { .. } | What::Ended { state: EndState::Done, .. } | What::Cleared) {
+            if names && !matches!(event.what, What::Asked { .. } | What::Ended { state: EndState::Done, .. } | What::Cleared) {
                 write!(self.out, "[{}] ", event.agent)?;
             }
         }
         match &event.what {
             What::Asked { repeat: true, .. } | What::Cleared => {}
+            What::Opened { project } => self.line("33", &format!("! To open it: bobs {project}"))?,
             What::Asked { text, by: Some(by), .. } => self.line("1", &format!("{by} to {}: {text}", event.agent))?,
-            What::Asked { text, .. } if self.names => self.line("1", &format!("> {} (run {}): {text}", event.agent, event.run))?,
+            What::Asked { text, .. } if names => self.line("1", &format!("> {} (run {}): {text}", event.agent, event.run))?,
             What::Asked { .. } => {}
             What::Text { text } => self.piece(Last::Text, "", text)?,
             What::Thinking { text } if self.color => self.piece(Last::Thinking, DIM, text)?,

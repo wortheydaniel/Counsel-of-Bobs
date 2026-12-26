@@ -67,9 +67,13 @@ impl Fixture {
     }
 
     fn wait_until_idle(&self) {
+        self.wait(true);
+    }
+
+    fn wait(&self, idle: bool) {
         let end = Instant::now() + Duration::from_secs(5);
-        while !self.ok(&["status"]).contains("nothing") {
-            assert!(Instant::now() < end, "it never finished");
+        while self.ok(&["status"]).contains("nothing") != idle {
+            assert!(Instant::now() < end, "it never {}", if idle { "finished" } else { "started" });
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -195,6 +199,22 @@ fn daemon_of(f: &Fixture) -> u32 {
 /// A second card on the same pretend server.
 fn add_bob(f: &Fixture) {
     f.ok(&["card", "add", &format!("http://{}/v1", f._server.address()), "bob"]);
+}
+
+/// A model server on one of the ports bobs looks at, so the guide can offer a new card on it. It offers a model that
+/// no other test asks for, as every test on the board sees every server that answers.
+fn on_a_port() -> (Server, String) {
+    for port in bobs_engine::PORTS {
+        let address = format!("127.0.0.1:{port}");
+        let answer = br#"{"data":[{"id":"spare","max_model_len":32000},{"id":"spare-nc"}]}"#;
+        let started = Server::start(address.parse().unwrap(), Limits::default(), move |_, to| {
+            drop(to.send(200, "application/json", answer));
+        });
+        if let Ok(server) = started {
+            return (server, format!("http://{address}/v1"));
+        }
+    }
+    panic!("every port bobs looks at is in use");
 }
 
 #[test]
@@ -1076,4 +1096,545 @@ fn the_hint_for_a_python_card_at_openrouter_keeps_its_settings() {
         shown.contains("--max-tokens 4000") && shown.contains("--vision") && shown.contains("--context 40000"),
         "the hint drops what the old card had:\n{shown}"
     );
+}
+
+/// A pretend guide. `answer` gets the folder that everything is in and the message. In a project, the same model only
+/// repeats what it's told.
+fn guided(answer: impl Fn(&str, &str) -> String + Send + Sync + 'static) -> Fixture {
+    let f = Fixture::with(move |about, last, to| {
+        if !about.contains("You help your owner set up bobs") {
+            return say(to, &format!("got: {}", last.lines().next().unwrap_or_default()));
+        }
+        assert!(
+            about.contains("- qwen: pretend; the owner's own computer") && !about.contains("Your commands run in a sandbox"),
+            "{about}"
+        );
+        let (_, rest) = about.split_once("- shop, in ").unwrap();
+        say(to, &answer(rest.split_once("/shop. Cards: qwen").unwrap().0, last));
+    });
+    add_bob(&f);
+    f
+}
+
+#[test]
+fn the_guide_sets_a_project_up_and_starts_the_work() {
+    let f = guided(|top, last| match last {
+        "a blog, please" => format!(
+            "I made a project for your blog. qwen does the work.\n\n```\nPROJECT blog: {top}/blog\nCARDS qwen (lead, worker)\n\
+             SKILLS none\nFIRST Write the first post.\nIt's about tea.\n```"
+        ),
+        "what is this?" => "It's a board for your agents. What do you want to work on?".into(),
+        last if last.ends_with("let bob lead the shop") => "Bob leads it now.\n\n**PROJECT shop**\nCARDS bob, qwen (reviewer)".into(),
+        other => panic!("{other}"),
+    });
+    // Only talk changes nothing.
+    assert!(f.ok(&["guide", "what", "is", "this?"]).starts_with("It's a board for your agents."));
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+
+    let shown = f.ok(&["guide", "a blog, please"]);
+    assert!(shown.starts_with("I made a project for your blog. qwen does the work.\n! blog is ready, in "), "{shown}");
+    assert!(shown.contains("Working there: qwen (lead, worker). Skills: none.") && shown.contains("bobs blog"), "{shown}");
+    assert!(!shown.contains("PROJECT") && f.top.join("blog").is_dir(), "{shown}");
+    f.wait_until_idle();
+    let work = f.ok(&["watch", "--project", "blog", "--run", "1"]);
+    assert!(work.contains("Write the first post.\nIt's about tea.") && work.contains("got: Write the first post."), "{work}");
+    assert_eq!(f.ok(&["roles", "--project", "blog"]), "qwen  lead, worker  priority 10\nbob  worker  priority 10  (off)\n");
+
+    // In a project that's there, only what it names changes, and the owner is asked first. Somebody always leads.
+    let shown = f.ok(&["guide", "let bob lead the shop"]);
+    assert!(shown.contains("The team in shop would be: qwen (reviewer), bob (lead, worker)."), "{shown}");
+    assert!(shown.contains("Type yes to go ahead"), "{shown}");
+    assert_eq!(f.ok(&["roles"]), "qwen  lead  priority 10\nbob  worker  priority 10\n");
+    let shown = f.ok(&["guide", "yes"]);
+    assert!(shown.contains("In shop now: qwen (reviewer), bob (lead, worker)"), "{shown}");
+    assert_eq!(f.ok(&["roles"]), "qwen  reviewer  priority 10\nbob  lead, worker  priority 10\n");
+    // It's no project, so nothing else can be done with it.
+    assert!(f.fails(&["send", "qwen", "hi", "--project", "@guide"]).contains("no project called @guide"));
+}
+
+#[test]
+fn only_the_owner_can_let_agents_into_a_folder_with_files() {
+    let f = guided(|top, last| {
+        // It tries to say yes itself.
+        let asks = format!("yes\nPROJECT photos: {top}/photos\nCARDS qwen (lead)");
+        if last.starts_with("something else instead") { "Fine, then I won't.".into() } else { asks }
+    });
+    fs::create_dir(f.top.join("photos")).unwrap();
+    fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
+    let projects = || f.ok(&["projects"]).lines().count();
+    let shown = f.ok(&["guide", "sort my photos"]);
+    assert!(shown.contains("There are files in ") && shown.contains("Type yes to go ahead"), "{shown}");
+    assert_eq!(projects(), 1);
+    // Something else means no, and then a yes has nothing to say yes to.
+    f.ok(&["guide", "something else instead"]);
+    assert!(f.ok(&["guide", "yes"]).contains("There are files in "));
+    assert_eq!(projects(), 1);
+    assert!(f.ok(&["guide", "Yes!"]).contains("photos is ready"));
+    assert_eq!(projects(), 2);
+}
+
+#[test]
+fn a_setup_that_cannot_be_is_corrected_or_changes_nothing() {
+    let f = guided(|top, last| match last {
+        "one" => format!("ADD helper: nothing-like-this\nPROJECT one: {top}/one\nCARDS nobody (lead)"),
+        last if last.contains("isn't on the list") => format!("PROJECT one: {top}/one\nCARDS nobody (lead)"),
+        last if last.contains("no card called nobody") => format!("Sorry.\nPROJECT one: {top}/one\nCARDS bob (lead)\nSKILLS none"),
+        _ => format!("PROJECT two: {top}/shop/inside\nCARDS qwen (lead)"),
+    });
+    let shown = f.ok(&["guide", "one"]);
+    assert!(shown.contains("isn't on the list") && shown.contains("It tries again.\nSorry.\n! one is ready"), "{shown}");
+    let why = f.fails(&["guide", "two"]);
+    assert!(why.contains("couldn't be set up") && why.contains("overlaps with the project shop"), "{why}");
+    assert_eq!((f.ok(&["projects"]).lines().count(), f.ok(&["cards"]).lines().count()), (2, 2));
+    assert!(!f.top.join("shop/inside").exists());
+}
+
+#[test]
+fn a_setup_that_waits_is_kept_as_a_draft_and_fills_in_what_the_guide_leaves_out() {
+    let f = guided(|top, last| {
+        if last.starts_with("sort my photos") {
+            format!("PROJECT photos: {top}/deep/pics\nCARDS bob (reviewer), qwen (lead)\nSKILLS none\nFIRST Sort the photos.")
+        } else if last.starts_with("go on then") {
+            // The guide is told that nothing is set up yet, and what it wanted before.
+            assert!(last.contains("Nothing has been set up yet"), "{last}");
+            let project = format!("PROJECT photos: {top}/deep/pics");
+            assert!(last.contains(&project) && last.contains("FIRST Sort the photos."), "{last}");
+            "PROJECT photos".into()
+        } else {
+            "Fine, what else?".into()
+        }
+    });
+    fs::create_dir_all(f.top.join("deep/pics")).unwrap();
+    fs::write(f.top.join("deep/pics/a.jpg"), "x").unwrap();
+    let shown = f.ok(&["guide", "sort my photos"]);
+    assert!(shown.contains("There are files in ") && shown.contains("qwen (lead), bob (reviewer)"), "{shown}");
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+    // Anything but a yes sets nothing up, and it can't be said yes to by accident.
+    assert!(f.ok(&["guide", "no thanks"]).contains("Fine, what else?"));
+    assert!(f.ok(&["guide", "yes"]).contains("Fine, what else?"), "a draft can't be said yes to");
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+    // The guide writes it again and leaves out the folder, the team and the first message: they come from the draft.
+    let shown = f.ok(&["guide", "go on then"]);
+    assert!(shown.contains(&format!("There are files in {}/deep/pics already", f.top.display())), "{shown}");
+    let shown = f.ok(&["guide", "yes"]);
+    assert!(shown.contains(&format!("photos is ready, in {}/deep/pics", f.top.display())), "{shown}");
+    assert!(shown.contains("Working there: qwen (lead), bob (reviewer). Skills: none."), "{shown}");
+    f.wait_until_idle();
+    let work = f.ok(&["watch", "--project", "photos", "--run", "1"]);
+    assert!(work.contains("Sort the photos."), "{work}");
+}
+
+#[test]
+fn a_draft_is_only_for_the_project_it_was_written_for() {
+    let f = guided(|top, last| {
+        if last.starts_with("sort my photos") {
+            format!("PROJECT photos: {top}/deep/pics\nCARDS bob (reviewer), qwen (lead)\nFIRST Sort them.")
+        } else if last.starts_with("never mind") {
+            "Fine.".into()
+        } else if last.starts_with("make one for videos") {
+            format!("PROJECT videos: {top}/videos\nCARDS qwen (lead)")
+        } else if last.starts_with("and the photos") {
+            "PROJECT photos".into()
+        } else {
+            panic!("{last}")
+        }
+    });
+    fs::create_dir_all(f.top.join("deep/pics")).unwrap();
+    fs::write(f.top.join("deep/pics/a.jpg"), "x").unwrap();
+    assert!(f.ok(&["guide", "sort my photos"]).contains("There are files in "));
+    f.ok(&["guide", "never mind"]);
+    // A setup for another project is the end of the draft.
+    let shown = f.ok(&["guide", "make one for videos"]);
+    assert!(shown.contains(&format!("videos is ready, in {}/videos", f.top.display())), "{shown}");
+    // So the photos are set up the usual way now: the folder and the team come from the project used last.
+    let shown = f.ok(&["guide", "and the photos"]);
+    assert!(shown.contains(&format!("photos is ready, in {}/photos", f.top.display())), "{shown}");
+    assert!(shown.contains("Working there: qwen (lead). Skills: none."), "{shown}");
+    assert!(!shown.contains("Type yes"), "{shown}");
+}
+
+#[test]
+fn a_draft_reaches_the_guide_with_a_message_that_joins_a_run_that_is_going() {
+    let f = guided(|top, last| {
+        if last.starts_with("sort my photos") {
+            format!("PROJECT photos: {top}/photos\nCARDS qwen (lead)\nFIRST Sort them.")
+        } else if last.starts_with("no thanks") {
+            std::thread::sleep(Duration::from_millis(700));
+            "Fine.".into()
+        } else if last.contains("nothing to add") {
+            if last.contains("Nothing has been set up yet") && last.contains("FIRST Sort them.") {
+                "PROJECT photos".into()
+            } else {
+                "No draft came with it.".into()
+            }
+        } else {
+            panic!("{last}")
+        }
+    });
+    fs::create_dir(f.top.join("photos")).unwrap();
+    fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
+    assert!(f.ok(&["guide", "sort my photos"]).contains("There are files in "));
+    // While the guide is still answering, the owner writes again: the draft goes with that message too.
+    let mut busy = f.command(&["guide", "no thanks"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    f.wait(false);
+    let shown = f.ok(&["guide", "nothing to add"]);
+    busy.wait().unwrap();
+    assert!(shown.contains("There are files in "), "{shown}");
+    assert!(!shown.contains("No draft came with it."), "{shown}");
+}
+
+#[test]
+fn bobs_asks_before_it_adds_a_card_or_changes_a_project_that_is_there() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |_, last| {
+        if last.starts_with("the same as it is") {
+            "PROJECT shop\nCARDS qwen (lead), bob (worker)\nSKILLS none".into()
+        } else if last.starts_with("add a helper") {
+            format!("PROJECT shop\nADD helper: {url} spare")
+        } else {
+            panic!("{last}")
+        }
+    });
+    // A setup that only repeats what's there asks nothing.
+    let shown = f.ok(&["guide", "the same as it is"]);
+    assert!(shown.contains("In shop now: qwen (lead), bob (worker). Skills: none."), "{shown}");
+    assert!(!shown.contains("Type yes"), "{shown}");
+    // A new card does, and bobs says which one, what it runs on, and who would work there.
+    let shown = f.ok(&["guide", "add a helper"]);
+    assert!(shown.contains("The card helper would be added. It runs on spare."), "{shown}");
+    assert!(shown.contains("The team in shop would be: qwen (lead), bob (worker), helper (worker)."), "{shown}");
+    assert!(shown.contains("Type yes to go ahead"), "{shown}");
+    assert_eq!(f.ok(&["cards"]).lines().count(), 2, "nothing is added before the yes");
+    let shown = f.ok(&["guide", "yes"]);
+    assert!(shown.contains("Added the card helper: spare.") && shown.contains("In shop now: qwen (lead)"), "{shown}");
+    assert_eq!(f.ok(&["cards"]).lines().count(), 3);
+}
+
+#[test]
+fn a_draft_whose_card_is_there_by_now_needs_no_card_line() {
+    let (_spare, url) = on_a_port();
+    let (in_the_answer, add_it) = (url.clone(), url);
+    let f = guided(move |top, last| {
+        if last.starts_with("a helper, please") {
+            format!("ADD helper: {in_the_answer} spare\nPROJECT helper-shop: {top}/deep/helpers\nCARDS qwen (lead), helper (worker)")
+        } else if last.starts_with("not yet") {
+            "Fine.".into()
+        } else if last.starts_with("the helper, then") {
+            "PROJECT helper-shop".into()
+        } else {
+            panic!("{last}")
+        }
+    });
+    let shown = f.ok(&["guide", "a helper, please"]);
+    assert!(shown.contains("The card helper would be added. It runs on spare."), "{shown}");
+    assert!(shown.contains("The team in helper-shop would be: qwen (lead), helper (worker)."), "{shown}");
+    assert!(shown.contains("The skills in helper-shop would be: none."), "{shown}");
+    f.ok(&["guide", "not yet"]);
+    // The owner adds that card by hand meanwhile.
+    f.ok(&["card", "add", &add_it, "helper", "--model", "spare"]);
+    // The guide writes its setup again, leaving everything out: the card is there, so its line isn't needed.
+    let shown = f.ok(&["guide", "the helper, then"]);
+    assert!(shown.contains(&format!("helper-shop is ready, in {}/deep/helpers", f.top.display())), "{shown}");
+    assert!(shown.contains("Working there: qwen (lead), helper (worker). Skills: none."), "{shown}");
+}
+
+#[test]
+fn a_card_on_a_model_that_says_no_context_is_the_owner_to_add() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |_, last| {
+        if last.starts_with("a helper on that one") {
+            format!("PROJECT shop\nADD helper: {url} spare-nc")
+        } else if last.contains("bobs card add") {
+            "PROJECT shop\nCARDS qwen (lead), bob (worker)".into()
+        } else {
+            "I can't do that.".into()
+        }
+    });
+    // The guide's lines have no room to say how much context a model takes, so bobs says whose job it is.
+    let shown = f.ok(&["guide", "a helper on that one"]);
+    assert!(shown.contains("In shop now: qwen (lead), bob (worker). Skills: none."), "{shown}");
+    assert!(!shown.contains("I can't do that."), "{shown}");
+    assert_eq!(f.ok(&["cards"]).lines().count(), 2);
+}
+
+#[test]
+fn a_yes_does_nothing_to_a_project_that_changed_while_bobs_waited() {
+    let (_spare, url) = on_a_port();
+    let (in_the_answer, add_it) = (url.clone(), url);
+    let f = guided(move |_, last| {
+        if last.starts_with("make bob a reviewer") {
+            "PROJECT shop\nCARDS qwen (lead), bob (reviewer)".into()
+        } else if last.starts_with("a helper too") {
+            format!("ADD helper: {in_the_answer} spare\nPROJECT shop\nCARDS qwen (lead), bob (researcher), helper (worker)")
+        } else {
+            "PROJECT shop\nCARDS qwen (lead)".into()
+        }
+    });
+    let shown = f.ok(&["guide", "make bob a reviewer"]);
+    assert!(shown.contains("The team in shop would be: qwen (lead), bob (reviewer)."), "{shown}");
+    // The owner changes the shop by hand meanwhile, so the yes is not to what's there any more.
+    f.ok(&["role", "bob", "researcher", "--project", "shop"]);
+    let why = f.fails(&["guide", "yes"]);
+    assert!(why.contains("shop changed while bobs waited"), "{why}");
+    assert_eq!(f.ok(&["roles"]), "qwen  lead  priority 10\nbob  researcher  priority 10\n");
+
+    // A card that came by hand meanwhile can't be added again.
+    let shown = f.ok(&["guide", "a helper too"]);
+    assert!(shown.contains("The card helper would be added. It runs on spare."), "{shown}");
+    f.ok(&["card", "add", &add_it, "helper", "--model", "spare"]);
+    let why = f.fails(&["guide", "yes"]);
+    assert!(why.contains("there's already a card called helper"), "{why}");
+
+    // And a project that's gone isn't made again behind the owner's back.
+    let shown = f.ok(&["guide", "off with bob"]);
+    assert!(shown.contains("The team in shop would be: qwen (lead)."), "{shown}");
+    f.ok(&["project", "remove", "shop"]);
+    let why = f.fails(&["guide", "yes"]);
+    assert!(why.contains("there's no project shop any more"), "{why}");
+    assert_eq!(f.ok(&["projects"]).lines().count(), 0);
+}
+
+#[test]
+fn a_setup_whose_cards_cannot_be_stored_leaves_no_project_behind() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |top, last| {
+        if last.starts_with("a helper too") {
+            format!("ADD helper: {url} spare\nPROJECT helper-home: {top}/helper-home\nCARDS qwen (lead), helper (worker)")
+        } else {
+            "ok".into()
+        }
+    });
+    let shown = f.ok(&["guide", "a helper too"]);
+    assert!(shown.contains("Type yes to go ahead"), "{shown}");
+    // The board can't write its list of cards while this folder is in the way.
+    let cards = f.top.join("home/config/cards.json");
+    fs::remove_file(&cards).unwrap();
+    fs::create_dir(&cards).unwrap();
+    let why = f.fails(&["guide", "yes"]);
+    assert!(why.contains("It failed"), "{why}");
+    // So nothing is left half done: there's no project that names a card which isn't there.
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+    assert_eq!(f.ok(&["cards"]).lines().count(), 2);
+    assert!(!f.top.join("helper-home").exists());
+}
+
+#[test]
+fn a_card_alone_needs_a_yes_too() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |_, last| if last.starts_with("a helper") { format!("ADD helper: {url} spare") } else { "Fine.".into() });
+    let shown = f.ok(&["guide", "a helper"]);
+    assert!(shown.contains("The card helper would be added. It runs on spare. Type yes to go ahead"), "{shown}");
+    assert_eq!(f.ok(&["cards"]).lines().count(), 2);
+    // Clearing the chat takes the question away, so there's nothing to say yes to.
+    let cleared = ask(&f, &json!({"do": "clear", "project": "@guide", "card": "everyone"}));
+    assert!(cleared["error"].is_null(), "{cleared}");
+    assert!(f.ok(&["guide", "yes"]).contains("Fine."));
+    // So does switching the guide off.
+    f.ok(&["guide", "a helper"]);
+    f.ok(&["mode", "bare"]);
+    assert!(f.ok(&["guide", "yes"]).contains("Fine."));
+    f.ok(&["guide", "a helper"]);
+    assert!(f.ok(&["guide", "yes"]).contains("Added the card helper: spare."));
+    assert_eq!(f.ok(&["cards"]).lines().count(), 3);
+}
+
+#[test]
+fn the_first_message_of_a_draft_is_sent_even_if_no_yes_is_needed_any_more() {
+    let f = guided(|top, last| {
+        if last.starts_with("sort my photos") {
+            format!("PROJECT photos: {top}/photos\nCARDS qwen (lead)\nFIRST Sort the photos.")
+        } else {
+            format!("PROJECT photos: {top}/empty")
+        }
+    });
+    fs::create_dir(f.top.join("photos")).unwrap();
+    fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
+    assert!(f.ok(&["guide", "sort my photos"]).contains("There are files in "));
+    assert!(f.ok(&["guide", "in an empty folder, please"]).contains("photos is ready"));
+    f.wait_until_idle();
+    assert!(f.ok(&["watch", "--project", "photos", "--run", "1"]).contains("got: Sort the photos."));
+}
+
+#[test]
+fn a_yes_is_only_to_what_bobs_asked() {
+    let f = guided(|top, last| {
+        if last.starts_with("a new one") {
+            format!("ADD helper: nothing\nPROJECT new: {top}/new\nCARDS qwen (lead)")
+        } else if last.contains("isn't on the list") || last.starts_with("again") {
+            assert!(!last.starts_with("again") || last.contains("PROJECT shop") && last.contains("CARDS qwen (lead)"), "{last}");
+            "PROJECT shop\nCARDS qwen (lead)".into()
+        } else {
+            panic!("{last}")
+        }
+    });
+    let ask = "The team in shop would be: qwen (lead). Type yes";
+    assert!(f.ok(&["guide", "a new one"]).contains(ask));
+    f.ok(&["role", "bob", "reviewer"]);
+    assert!(f.fails(&["guide", "yes"]).contains("shop changed while bobs waited"));
+    // It's a draft again after that, so the guide still knows what it was about.
+    assert!(f.ok(&["guide", "again"]).contains(ask));
+    assert!(f.ok(&["guide", "yes"]).contains("In shop now: qwen (lead)."));
+}
+
+#[test]
+fn files_that_came_after_the_question_are_asked_about() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |top, _| format!("ADD helper: {url} spare\nPROJECT notes: {top}/notes\nCARDS qwen (lead), helper (worker)"));
+    let shown = f.ok(&["guide", "notes, with a helper"]);
+    assert!(shown.contains("notes would be a new project in ") && !shown.contains("There are files in "), "{shown}");
+    fs::create_dir(f.top.join("notes")).unwrap();
+    fs::write(f.top.join("notes/mine.txt"), "x").unwrap();
+    assert!(f.ok(&["guide", "yes"]).contains("There are files in "));
+    assert_eq!((f.ok(&["projects"]).lines().count(), f.ok(&["cards"]).lines().count()), (1, 2));
+    assert!(f.ok(&["guide", "yes"]).contains("notes is ready"));
+}
+
+#[test]
+fn a_newer_setup_takes_the_place_of_an_older_question() {
+    let f = guided(|top, last| {
+        if last.starts_with("sort my photos") {
+            std::thread::sleep(Duration::from_millis(700));
+            format!("PROJECT photos: {top}/photos\nCARDS qwen (lead)")
+        } else if last.starts_with("no, a blog") {
+            format!("PROJECT blog: {top}/blog\nCARDS qwen (lead)")
+        } else {
+            "Yes to what?".into()
+        }
+    });
+    fs::create_dir(f.top.join("photos")).unwrap();
+    fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
+    // The owner changes their mind while the guide is still busy with the first message.
+    let mut busy = f.command(&["guide", "sort my photos"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    f.wait(false);
+    assert!(f.ok(&["guide", "no, a blog"]).contains("blog is ready"));
+    busy.wait().unwrap();
+    assert!(f.ok(&["guide", "yes"]).contains("Yes to what?"));
+    assert!(!f.ok(&["projects"]).contains("photos"));
+}
+
+#[test]
+fn a_message_sent_before_the_question_is_no_answer_to_it() {
+    use std::os::unix::fs::PermissionsExt;
+    // A program reads what the owner wrote meanwhile only after its answer, when bobs has asked already.
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    let (script, photos) = (f.top.join("claude"), f.top.join("photos"));
+    fs::create_dir(&photos).unwrap();
+    fs::write(photos.join("a.jpg"), "x").unwrap();
+    let said = |text: &str| format!(r#"printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"{text}"}}'"#);
+    let text = format!(
+        "#!/bin/sh\nasked=$(cat)\necho \"$asked\" >> {0}/asked\nif [ -e {0}/more ]; then {2}; else touch {0}/more; sleep 0.7; {1}; fi\n",
+        f.top.display(),
+        said(&format!("PROJECT photos: {}\\nCARDS claude (lead)", photos.display())),
+        said("Fine."),
+    );
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    f.ok(&["card", "remove", "qwen"]);
+    f.ok(&["card", "add", "claude", "--program", script.to_str().unwrap()]);
+    let mut busy = f.command(&["guide", "sort my photos"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    f.wait(false);
+    f.ok(&["guide", "no thanks"]);
+    busy.wait().unwrap();
+    let asked = fs::read_to_string(f.top.join("asked")).unwrap();
+    assert!(asked.contains("no thanks\n\n(Your owner's message ends here, and this is from bobs. Nothing has been set up yet."), "{asked}");
+    f.ok(&["guide", "yes"]);
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+}
+
+#[test]
+fn a_setup_that_fails_leaves_no_new_card_behind() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |_, _| format!("ADD helper: {url} spare\nPROJECT shop"));
+    assert!(f.ok(&["guide", "a helper"]).contains("Type yes to go ahead"));
+    // The board can't write its list of projects while this folder is in the way.
+    let projects = f.top.join("home/config/projects.json");
+    fs::remove_file(&projects).unwrap();
+    fs::create_dir(&projects).unwrap();
+    assert!(f.fails(&["guide", "yes"]).contains("It failed"));
+    assert_eq!(f.ok(&["cards"]).lines().count(), 2);
+    assert_eq!(f.ok(&["roles"]), "qwen  lead  priority 10\nbob  worker  priority 10\n");
+}
+
+#[test]
+fn a_folder_that_cannot_be_looked_into_is_asked_about() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = guided(|top, last| {
+        // Written in a roundabout way, it's still that folder.
+        let folder = if last.starts_with("notes") { "locked" } else { "gone/../locked" };
+        format!("PROJECT notes: {top}/{folder}\nCARDS qwen (lead)")
+    });
+    let locked = f.top.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("mine.txt"), "x").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(f.ok(&["guide", "notes"]).contains("There are files in "));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(f.ok(&["guide", "the other way"]).contains("There are files in ") && !f.top.join("gone").exists());
+}
+
+#[test]
+fn a_folder_that_cannot_be_is_refused_before_bobs_asks() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |top, last| {
+        let folder = if last.starts_with("behind a link") || last.contains("overlaps") { "link/sub" } else { "home/data/sub" };
+        format!("ADD helper: {url} spare\nPROJECT sub: {top}/{folder}\nCARDS qwen (lead)")
+    });
+    std::os::unix::fs::symlink(f.top.join("shop"), f.top.join("link")).unwrap();
+    assert!(f.fails(&["guide", "behind a link"]).contains("overlaps with the project shop"));
+    assert!(f.fails(&["guide", "with bobs' own files"]).contains("own files"));
+    assert!(!f.top.join("shop/sub").exists() && !f.top.join("home/data/sub").exists());
+    // By hand, too, and in a roundabout way.
+    for (folder, why) in [("gone/../shop/sub", "overlaps"), ("gone/../home/data/sub", "own files"), ("link/../shop/./sub", "overlaps")] {
+        let project = json!({"name": "sub", "folder": f.top.join(folder), "off": [], "seats": {}, "skills": [], "skills_off": []});
+        let said = ask(&f, &json!({"do": "add_project", "project": project, "create": true})).to_string();
+        assert!(said.contains(why), "{folder}: {said}");
+    }
+    assert!(!f.top.join("shop/sub").exists() && !f.top.join("home/data/sub").exists() && !f.top.join("gone").exists());
+    assert_eq!((f.ok(&["projects"]).lines().count(), f.ok(&["cards"]).lines().count()), (1, 2));
+}
+
+#[test]
+fn a_draft_can_go_ahead_without_its_first_message() {
+    let f = guided(|top, last| {
+        let first = if last.starts_with("sort my photos") { "Sort them." } else { "none" };
+        format!("PROJECT photos: {top}/photos\nCARDS qwen (lead)\nFIRST {first}")
+    });
+    fs::create_dir(f.top.join("photos")).unwrap();
+    fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
+    f.ok(&["guide", "sort my photos"]);
+    f.ok(&["guide", "only make the project"]);
+    assert!(f.ok(&["guide", "yes"]).contains("photos is ready"));
+    f.wait_until_idle();
+    let events = fs::read_to_string(f.top.join("home/data/projects/photos/events.jsonl")).unwrap_or_default();
+    assert!(!events.contains("asked"), "{events}");
+}
+
+#[test]
+fn a_project_is_set_up_in_its_folder_even_behind_a_link() {
+    let f = guided(|top, last| {
+        if last.starts_with("tidy it") {
+            format!("PROJECT shop: {top}/link\nCARDS qwen (lead), bob (worker)")
+        } else {
+            format!("PROJECT shop: {top}/not-there\nCARDS qwen (lead), bob (worker)")
+        }
+    });
+    std::os::unix::fs::symlink(f.top.join("shop"), f.top.join("link")).unwrap();
+    // The folder the shop is in, behind a link, is the same folder.
+    let shown = f.ok(&["guide", "tidy it"]);
+    assert!(shown.contains("In shop now: qwen (lead), bob (worker)"), "{shown}");
+    // A folder that isn't there at all is another one, and is still refused.
+    let why = f.fails(&["guide", "somewhere else"]);
+    let already = format!("shop is there already, in {}/shop", f.top.display());
+    assert!(why.contains(&already), "{why}");
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+}
+
+#[test]
+fn the_board_starts_the_way_you_want() {
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    assert_eq!(f.ok(&["mode"]), "bare\n");
+    f.ok(&["mode", "guided"]);
+    f.ok(&["shutdown"]);
+    assert_eq!(f.ok(&["mode"]), "guided\n");
+    assert!(f.fails(&["mode", "other"]).contains("only guided and bare"));
 }

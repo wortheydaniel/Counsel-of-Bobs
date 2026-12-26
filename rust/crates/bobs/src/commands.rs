@@ -1,7 +1,7 @@
 //! The plain command line.
 
 use crate::client::{Client, Replies};
-use crate::show::Show;
+use crate::show::{Chat, Show};
 use crate::{about, daemon, doctor, import, jobs, key, service, skills};
 use bobs_proto::{
     Card, CardKind, Data, EndState, ModelOffer, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat,
@@ -16,6 +16,9 @@ const HELP: &str = "\
 bobs - AI agents that work on your projects
 
   bobs [PROJECT]                     open the board (in a project's folder: that project)
+
+  bobs guide WHAT...                 say what you want to work on, and an agent suggests a setup. If bobs asks: bobs guide yes
+  bobs mode [guided|bare]            how the board starts: with the guide, or with only the list of projects
 
   bobs project add FOLDER [NAME]     add a project
        [--skills A,B]                skills to use in it; none are on otherwise
@@ -96,6 +99,8 @@ pub fn run(arguments: &[String]) -> Done {
         ("service", Some("on")) => service::on(&paths)?,
         ("service", Some("off")) => service::off()?,
         ("import", _) => import::run(paths, rest)?,
+        ("guide", _) => return guide(paths, rest),
+        ("mode", _) => mode(paths, rest)?,
         ("project", Some("add")) => add_project(paths, &rest[1..])?,
         ("project", Some("remove")) => simple(paths, &rest[1..], |project| Request::RemoveProject { project })?,
         ("card", Some("add")) => add_card(paths, &rest[1..])?,
@@ -158,10 +163,7 @@ pub fn run(arguments: &[String]) -> Done {
             } else {
                 return Err(format!("no such command or project: {}. Try `bobs help`", shown(project)));
             };
-            // Something to start with, if you're in a folder that could be a project.
-            let folder = std::env::current_dir().ok().and_then(|d| bobs_engine::can_be_project(&own, &d).ok());
-            let folder = folder.and_then(|f| f.into_os_string().into_string().ok());
-            bobs_tui::run(Arc::new(client), open, folder)?;
+            bobs_tui::run(Arc::new(client), open, offer(&own))?;
         }
         _ => {
             let words: Vec<_> = arguments.iter().map(|a| shown(a)).collect();
@@ -169,6 +171,12 @@ pub fn run(arguments: &[String]) -> Done {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The folder you're in, if it could be a project.
+fn offer(paths: &Paths) -> Option<String> {
+    let folder = std::env::current_dir().ok().and_then(|d| bobs_engine::can_be_project(paths, &d).ok());
+    folder.and_then(|f| f.into_os_string().into_string().ok())
 }
 
 /// A word that was typed, unless it's a key, such as after a misspelled `bobs key`. That must not come back in what's printed.
@@ -482,7 +490,43 @@ fn send(paths: Paths, arguments: &[String]) -> Done {
             println!("run {} ({})", r.run, r.card);
         }
     }
-    if given.flag("detach") { Ok(ExitCode::SUCCESS) } else { follow(replies, runs.len() > 1) }
+    if given.flag("detach") { Ok(ExitCode::SUCCESS) } else { follow(replies, if runs.len() > 1 { Chat::Several } else { Chat::One }) }
+}
+
+fn guide(paths: Paths, arguments: &[String]) -> Done {
+    let given = Given::read(arguments, &[], &[])?;
+    let folder = offer(&paths);
+    let client = Client::start(paths)?;
+    // In a project's folder, there's nothing new to offer.
+    let folder = folder.filter(|_| here(&overview(&client).map(|o| o.projects).unwrap_or_default()).is_none());
+    let mut replies = client.stream(&Request::Guide { text: given.rest.join(" "), folder, follow: true })?;
+    match replies.next() {
+        Some(Ok(Reply::Started { .. })) => follow(replies, Chat::Guide),
+        Some(Err(why)) => Err(why),
+        _ => Err("the daemon gave a strange answer".into()),
+    }
+}
+
+fn mode(paths: Paths, arguments: &[String]) -> Result<(), String> {
+    let given = Given::read(arguments, &[], &[])?;
+    given.no_more(1)?;
+    let client = Client::start(paths)?;
+    let Some(word) = given.rest.first() else {
+        println!("{}", if overview(&client)?.guide.on { "guided" } else { "bare" });
+        return Ok(());
+    };
+    client.ask(&Request::Guided { on: mode_of(word)? })?;
+    println!("ok");
+    Ok(())
+}
+
+/// The mode that a word means.
+fn mode_of(word: &str) -> Result<bool, String> {
+    match word {
+        "guided" => Ok(true),
+        "bare" => Ok(false),
+        other => Err(format!("there's no mode {}, only guided and bare", shown(other))),
+    }
 }
 
 fn watch(paths: Paths, arguments: &[String]) -> Done {
@@ -492,12 +536,12 @@ fn watch(paths: Paths, arguments: &[String]) -> Done {
     let run = given.number("run")?;
     let after = (run.is_some() || given.flag("all")).then_some(0);
     let replies = client.stream(&Request::Watch { project: given.project(&client)?, run, after, recent: None })?;
-    follow(replies, true)
+    follow(replies, Chat::Several)
 }
 
 /// Show events until there are no more. The exit code says how it ended; for more than one run, the worst counts.
-fn follow(replies: Replies, names: bool) -> Done {
-    let (mut show, mut worst) = (Show::new(names), None);
+fn follow(replies: Replies, chat: Chat) -> Done {
+    let (mut show, mut worst) = (Show::new(chat), None);
     for reply in replies {
         if let Reply::Event { event } = reply? {
             if show.event(&event).is_err() {
@@ -514,4 +558,19 @@ fn follow(replies: Replies, names: bool) -> Done {
         }
     }
     worst.map(ExitCode::from).ok_or("the daemon stopped".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mode_that_was_meant_to_be_a_key_isnt_shown() {
+        // Put together here, so that this file has nothing in it that looks like a key.
+        let key = format!("sk-proj-{}", "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6");
+        assert_eq!(mode_of(&key).unwrap_err(), "there's no mode (a key), only guided and bare");
+        assert_eq!(mode_of("guided"), Ok(true));
+        assert_eq!(mode_of("bare"), Ok(false));
+        assert_eq!(mode_of("loud").unwrap_err(), "there's no mode loud, only guided and bare");
+    }
 }

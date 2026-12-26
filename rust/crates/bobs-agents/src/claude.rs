@@ -1,7 +1,7 @@
 //! Claude Code on the owner's plan. It works with the owner's own permissions, not in our sandbox.
 
 use crate::program::{Finish, find, run};
-use crate::{End, Host, RULES, Turn};
+use crate::{End, Host, Turn};
 use bobs_proto::json::Value;
 use bobs_proto::{EndState, Stop, Subscription, What};
 use std::path::Path;
@@ -37,9 +37,11 @@ impl Claude<'_> {
     fn once(&self, turn: &Turn, session: Option<&str>, host: &dyn Host, stop: &Stop) -> Result<End, String> {
         let mut command = Command::new(find("claude", self.settings.program.as_deref())?);
         command.args(["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-prompts", "none"]);
-        command.arg("--append-system-prompt").arg(format!("{}\n\n{RULES}", turn.about));
+        command.arg("--append-system-prompt").arg(turn.told());
         if turn.changes {
             command.args(["--permission-mode", "acceptEdits", "--allowedTools", WORK]);
+        } else if turn.talks {
+            command.args(["--tools", ""]);
         } else {
             command.args(["--tools", LOOK, "--allowedTools", LOOK]);
         }

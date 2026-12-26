@@ -5,9 +5,9 @@
 
 use crate::tools::{Tools, list};
 use crate::watch::Watch;
-use crate::{End, Host, RULES, Turn, history};
+use crate::{CARE, End, Host, RULES, Turn, history};
 use bobs_models::{Answer, Ask, Error, Message, Model, Piece, Role};
-use bobs_proto::json::Value;
+use bobs_proto::json::{Value, json};
 use bobs_proto::{EndState, Stop, What};
 use bobs_sandbox::Sandbox;
 use std::collections::HashMap;
@@ -25,8 +25,14 @@ const LOOPS: u32 = 2;
 const REPEATING: &str = "(You were only repeating yourself, so that answer was stopped. Try something different, or say what's in the way. If \
      the same thing really is needed that often, have a command write it.)";
 const TOO_LONG: &str = "(Your answer was cut off at the length limit. Carry on in smaller pieces, and write long text to files.)";
+/// What a model that has no tools is told instead, where the others are told to use one.
+const NO_TOOLS: &str = "(You have no tools here. Answer in words.)";
+const EMPTY_TALK: &str = "(Your last reply was empty. Answer in words.)";
+const REPEATING_TALK: &str =
+    "(You were only repeating yourself, so that answer was stopped. Try something different, or say what's in the way.)";
+const TOO_LONG_TALK: &str = "(Your answer was cut off at the length limit. Carry on in smaller pieces.)";
 /// Everything that bobs says to the model by itself, so it isn't taken for something the owner said.
-pub const OURS: [&str; 4] = [NUDGE, EMPTY, REPEATING, TOO_LONG];
+pub const OURS: [&str; 8] = [NUDGE, EMPTY, REPEATING, TOO_LONG, NO_TOOLS, EMPTY_TALK, REPEATING_TALK, TOO_LONG_TALK];
 
 /// Without a limit, this much of the context stays free for an answer, or a quarter if that's less.
 const ROOM: u64 = 32_000;
@@ -69,8 +75,11 @@ pub struct NativeLoop<'a> {
 
 impl NativeLoop<'_> {
     fn instructions(&self, turn: &Turn) -> String {
+        if turn.talks {
+            return turn.told();
+        }
         format!(
-            "{}\n\n{}\n\n{RULES}\n\n\
+            "{}\n\n{}\n\n{RULES}\n{CARE}\n\n\
              Work with your tools, and reply WITHOUT a tool call only when everything is done. Each command must finish within {} seconds. \
              Keep printed output short, because all of it stays in your context.",
             turn.about,
@@ -84,23 +93,27 @@ impl NativeLoop<'_> {
         history::resume(&mut conversation, self.instructions(turn));
         conversation.push(Message::user(turn.ask.as_str()));
         host.save(&conversation);
-        let end = self.work(&mut conversation, turn.changes, host, stop);
+        let end = self.work(&mut conversation, turn, host, stop);
         history::drop_images(&mut conversation);
         host.save(&conversation);
         end
     }
 
-    fn work(&self, talk: &mut Vec<Message>, changes: bool, host: &dyn Host, stop: &Stop) -> End {
+    fn work(&self, talk: &mut Vec<Message>, turn: &Turn, host: &dyn Host, stop: &Stop) -> End {
         let set = &self.settings;
         let tools = Tools { sandbox: self.sandbox, stop, vision: set.vision, time: set.command_time };
-        let (list, end) = (list(set.vision, changes), Instant::now() + set.run_time);
+        let list = if turn.talks { json!([]) } else { list(set.vision, turn.changes) };
+        let end = Instant::now() + set.run_time;
         // The tools' descriptions and the answer need room too.
         let tools_size = list.to_string().len() / 3;
         let room = set.max_tokens.unwrap_or((set.context / 4).min(ROOM));
         let most = (set.context.saturating_sub(room) as usize).saturating_sub(tools_size);
         let mut gauge = Gauge { known: history::size(talk), real: 1, guess: 1 };
         let mut halved = 0;
-        let (mut empty, mut cut, mut loops, mut nudged) = (0, 0, 0, false);
+        let (mut empty, mut cut, mut loops, mut nudged, mut called) = (0, 0, 0, turn.talks, 0);
+        // What it's told to do again, which is no use to a model that has no tools.
+        let (say_empty, say_long, say_again) =
+            if turn.talks { (EMPTY_TALK, TOO_LONG_TALK, REPEATING_TALK) } else { (EMPTY, TOO_LONG, REPEATING) };
         let mut repeats: HashMap<String, u32> = HashMap::new();
         for number in 1.. {
             for text in host.messages() {
@@ -133,7 +146,7 @@ impl NativeLoop<'_> {
                         return End::new(EndState::Error, "the model keeps repeating itself");
                     }
                     host.event(What::Note { text: "It was only repeating itself, so that answer was stopped. It tries again.".into() });
-                    talk.push(Message::user(REPEATING));
+                    talk.push(Message::user(say_again));
                     continue;
                 }
                 Err(Error::Stopped) => return End::new(EndState::Stopped, "stopped"),
@@ -158,7 +171,7 @@ impl NativeLoop<'_> {
                     if empty > 4 {
                         return End::new(EndState::Error, "the model keeps sending empty answers");
                     }
-                    talk.push(Message::user(if answer.cut { TOO_LONG } else { EMPTY }));
+                    talk.push(Message::user(if answer.cut { say_long } else { say_empty }));
                     continue;
                 }
                 talk.push(Message::assistant(answer.text.as_str(), Vec::new()));
@@ -167,7 +180,7 @@ impl NativeLoop<'_> {
                     if cut > CUTS {
                         return End::new(EndState::Error, KEEPS_CUTTING);
                     }
-                    talk.push(Message::user(TOO_LONG));
+                    talk.push(Message::user(say_long));
                     continue;
                 }
                 (cut, loops) = (0, 0);
@@ -188,6 +201,15 @@ impl NativeLoop<'_> {
                 continue;
             }
             empty = 0;
+            if turn.talks {
+                // It has no tools, so nothing it asks for may run.
+                called += 1;
+                if called > LOOPS {
+                    return End::new(EndState::Error, "the model keeps trying to use tools, and it has none");
+                }
+                talk.push(Message::user(NO_TOOLS));
+                continue;
+            }
             talk.push(Message::assistant(answer.text, history::whole(answer.calls.clone())));
             host.save(talk); // before anything runs, so a restart knows what was going on
             let mut images = Vec::new();

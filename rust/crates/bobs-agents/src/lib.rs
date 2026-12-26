@@ -46,6 +46,8 @@ pub struct Turn {
     pub mark: String,
     /// It may change the project. Without this it can only look.
     pub changes: bool,
+    /// It only has to talk, so it gets no tools, unless that can't be kept from it.
+    pub talks: bool,
     /// The skills that everyone shares. No agent may change them.
     pub skills: Option<PathBuf>,
     /// Where it can put a new skill, if it may make one.
@@ -53,10 +55,17 @@ pub struct Turn {
 }
 
 /// What each agent is told about working for its owner.
+impl Turn {
+    /// What it's told about itself. The rules about work would only confuse one that just talks.
+    fn told(&self) -> String {
+        if self.talks { format!("{CARE}\n\n{}", self.about) } else { format!("{}\n\n{RULES}\n{CARE}", self.about) }
+    }
+}
+
 const RULES: &str = "Answer questions directly. When there's work to do, do all of it without stopping to ask, and check your own work before you \
 finish. When you're done, reply with a short report of what you did and what's still open.\n\
-If you truly can't go on without an answer from your owner, end with a reply that starts with BLOCKED: and says exactly what you need.\n\
-Never invent facts, results or sources. Say what you didn't check. Don't send anything to other people, publish anything or spend money.";
+If you truly can't go on without an answer from your owner, end with a reply that starts with BLOCKED: and says exactly what you need.";
+const CARE: &str = "Never invent facts, results or sources. Say what you didn't check. Don't send anything to other people, publish anything or spend money.";
 
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]

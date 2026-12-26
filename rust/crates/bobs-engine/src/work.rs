@@ -1,4 +1,5 @@
 use crate::board::{Home, Member};
+use crate::guide::Guide;
 use crate::hand;
 use crate::jobs::Part;
 use crate::place::Place;
@@ -17,6 +18,8 @@ use std::time::Duration;
 const TIME: Duration = Duration::from_secs(120 * 60);
 /// How often the lead can hand out work before it has to finish.
 const ROUNDS: u32 = 10;
+/// How often the guide can correct what it wants to set up.
+const CORRECTIONS: u32 = 2;
 const MISTAKE: &str = "a mistake in bobs itself; the details are in daemon.log";
 
 /// One run, from the first message to its end.
@@ -30,6 +33,8 @@ pub struct Job {
     pub fresh: bool,
     /// Set if it's a step of a job.
     pub part: Option<Part>,
+    /// Set if it's the guide's.
+    pub guide: Option<Guide>,
     pub stop: Stop,
     pub home: Arc<Home>,
     /// Skills it can use that only this project has.
@@ -61,7 +66,21 @@ impl Job {
                 kept = Some(end.text);
                 continue;
             }
-            if matches!(end.state, EndState::Done | EndState::Blocked) {
+            let answered = matches!(end.state, EndState::Done | EndState::Blocked);
+            if let Some(guide) = self.guide.as_ref().filter(|_| answered && !self.stop.is_stopped()) {
+                if let Err(why) = guide.follow(&self, &mut end.text) {
+                    rounds += 1;
+                    if rounds <= CORRECTIONS {
+                        self.event(What::Note { text: format!("That can't be set up: {why}. It tries again.") });
+                        self.turn.ask = format!(
+                            "(This is from bobs, not your owner.) That couldn't be set up: {why}. Correct it, and write all the setup lines again."
+                        );
+                        self.fresh = false;
+                        continue;
+                    }
+                    end = End { state: EndState::Error, text: format!("this couldn't be set up: {why}") };
+                }
+            } else if answered && self.guide.is_none() {
                 self.take_notes(&mut end.text);
             }
             let hands = if self.helpers.is_empty() || end.state != EndState::Done { Vec::new() } else { hand::read(&end.text) };
@@ -95,7 +114,11 @@ impl Job {
                 let _ = open.add(self.run, &self.card.name, self.everyone, note);
                 return open.end(self.run, end.state, &end.text);
             }
+            drop(open);
             self.turn.ask = waiting.join("\n\n");
+            if let Some(guide) = &self.guide {
+                self.turn.ask += &guide.unanswered();
+            }
             self.fresh = false;
         }
     }

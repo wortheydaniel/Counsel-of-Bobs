@@ -49,6 +49,8 @@ On Ubuntu, the sandbox may not start, because Ubuntu limits what bubblewrap need
 bobs
 ```
 
+Press `g` if you'd rather tell an agent what you want to work on and have it [set up a project with you](docs/USING.md#the-guide). To do it yourself:
+
 1. Start it in your project's folder and press Enter on **Use this folder**. Or choose **Open an existing folder** and find your project, or **Make a new folder**. A project you have in git is best, because then you can undo anything.
 2. The board shows the agents and models it found on this computer. Press Enter on each one you want, then Esc. For another server, choose the last row and type or paste its address.
 3. Choose which skills the agents should use in this project, then Esc. None are on at first.
@@ -64,6 +66,7 @@ The first card you add is the lead. `q` closes the board and the work goes on; `
 
 ## What it can do
 
+- **A guide** (`g`), if you want one. You say what you want to work on, and it suggests the project, agents and skills for bobs to set up and start.
 - **Projects.** Each folder you add has its own chats, history, roles and list of switched-on cards. Several can work at once.
 - **A chat with each card**, which it remembers until you clear it.
 - **The Everyone chat.** All cards answer at the same time. The lead does what you ask for, or hands it out.

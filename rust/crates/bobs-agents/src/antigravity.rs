@@ -6,7 +6,7 @@
 
 use crate::claude::{shorten, text};
 use crate::program::{Finish, end_leftovers, find, run};
-use crate::{End, Host, RULES, Turn};
+use crate::{End, Host, Turn};
 use bobs_proto::json::{Value, json};
 use bobs_proto::{EndState, Stop, Subscription, What};
 use bobs_sandbox::{CLOSED, Closed, git_folders};
@@ -57,7 +57,7 @@ impl Antigravity<'_> {
     pub fn run(&self, turn: &Turn, session: Option<&str>, host: &dyn Host, stop: &Stop) -> End {
         let end = Instant::now() + self.time;
         let closed = if turn.changes { CLOSED } else { "" };
-        let first = format!("{}\n\n{RULES}\n\n{NOBODY}\n{closed}\n\n---\n\n{}", turn.about, turn.ask);
+        let first = format!("{}\n\n{NOBODY}\n{closed}\n\n---\n\n{}", turn.told(), turn.ask);
         let (mut ask, mut session) = (first.clone(), session.map(String::from));
         let mut told = 0;
         loop {
