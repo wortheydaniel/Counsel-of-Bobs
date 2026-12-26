@@ -442,6 +442,56 @@ fn a_long_run_fits_the_context_and_repeats_are_pointed_out() {
 }
 
 #[test]
+fn an_answer_that_fills_the_context_does_not_cost_the_task() {
+    // Without a limit, an answer goes on until the server has no more room.
+    for lines in [500, 1_500, 2_700] {
+        let long: String = (0..lines).map(|i| format!("Row {i:>5}: one part of a long report.\n")).collect();
+        let cut = || Ok(Answer { text: long.clone(), cut: true, ..Answer::default() });
+        let f = Fixture::new(vec![shell("seq 1 3000"), cut(), cut(), say("ok")]);
+        assert_eq!(f.run("the task").state, EndState::Done);
+        let asked = f.model.asked.lock().unwrap();
+        for messages in asked.iter() {
+            assert!(messages.iter().any(|m| m.text() == "the task"), "{lines} lines: it forgot what it's doing");
+            assert!(f.model.tokens(messages) < 32_768 * 3 / 4, "{lines} lines: no room for an answer");
+        }
+        let end = &long[long.len() - 1_000..];
+        assert!(
+            asked[3].iter().any(|m| m.role == Role::Assistant && m.text().ends_with(end)),
+            "{lines} lines: it can't carry on from there"
+        );
+    }
+}
+
+#[test]
+fn only_the_owner_starts_a_new_task() {
+    // What bobs says in between, and images, come as messages from the owner too, because servers know nothing else.
+    let long = |i: usize| shell(&format!("echo {i}; : {}", "y".repeat(2_500)));
+    let half = || Ok(Answer { text: "half".into(), cut: true, ..Answer::default() });
+    let image = call("view_image", json::json!({"path": "a.png"}));
+    let between = [say(""), half(), say("I'll do this:"), image].into_iter().enumerate();
+    let mut replies: Vec<_> = between.flat_map(|(n, reply)| [reply].into_iter().chain((0..10).map(move |i| long(n * 10 + i)))).collect();
+    replies.push(say("ok"));
+    let mut f = Fixture::new(replies);
+    (f.settings.context, f.settings.vision) = (16_000, true);
+    fs::write(f.file("a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let end = f.run_on(&f.model, "the task");
+    assert_eq!(end, End { state: EndState::Done, text: "ok".into() });
+    assert!(f.model.asked.lock().unwrap().iter().all(|m| m.iter().any(|m| m.text() == "the task")), "it forgot what it's doing");
+}
+
+#[test]
+fn a_file_almost_as_long_as_the_context_can_be_written() {
+    let content: String = (0..2_000).map(|i| format!("Row {i:>5}: one part of a long file.\n")).collect();
+    let f = Fixture::new(vec![call("write_file", json::json!({"path": "a.txt", "content": content})), shell("wc -l a.txt"), say("ok")]);
+    assert_eq!(f.run_on(&f.model, "the task"), End { state: EndState::Done, text: "ok".into() });
+    assert_eq!(fs::read_to_string(f.file("a.txt")).unwrap(), content);
+    let asked = f.model.asked.lock().unwrap();
+    assert_eq!(asked[1].iter().map(|m| m.role).collect::<Vec<_>>(), [Role::System, Role::User, Role::Assistant, Role::Tool]);
+    let given = &asked[1][2].tool_calls[0].function.arguments;
+    assert!(given.contains("a.txt") && given.contains("left out") && given.len() < 1_000, "{given}");
+}
+
+#[test]
 fn a_conversation_the_server_finds_too_long_is_shortened() {
     let too_long = || Err(Error::Refused("maximum context length is 9000 tokens".into()));
     let mut replies: Vec<_> = (0..12).map(|_| shell("seq 1 3000")).collect();

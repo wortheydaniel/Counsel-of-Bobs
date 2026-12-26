@@ -24,6 +24,8 @@ const LOOPS: u32 = 2;
 const REPEATING: &str =
     "(You were only repeating yourself, so that answer was stopped. Try something different, or say what's in the way.)";
 const TOO_LONG: &str = "(Your answer was cut off at the length limit. Carry on in smaller pieces, and write long text to files.)";
+/// Everything that bobs says to the model by itself, so it isn't taken for something the owner said.
+pub const OURS: [&str; 4] = [NUDGE, EMPTY, REPEATING, TOO_LONG];
 
 /// Without a limit, this much of the context stays free for an answer, or a quarter if that's less.
 const ROOM: u64 = 32_000;
