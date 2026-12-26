@@ -144,6 +144,7 @@ impl NativeLoop<'_> {
                     talk.push(Message::user(TOO_LONG));
                     continue;
                 }
+                cut = 0;
                 let end = End::answer(text.as_str());
                 if end.state == EndState::Blocked {
                     return end;
@@ -183,6 +184,9 @@ impl NativeLoop<'_> {
                 return End::new(EndState::Error, KEEPS_CUTTING);
             }
             // After all the outputs, because servers want those right behind the calls.
+            if answer.cut {
+                talk.push(Message::user(TOO_LONG));
+            }
             talk.extend(images.iter().map(|data| Message::image("The image you asked for:", data)));
         }
         unreachable!("the limit on moves ends the loop")
