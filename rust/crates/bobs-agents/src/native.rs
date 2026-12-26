@@ -22,8 +22,8 @@ const CUTS: u32 = 6;
 const KEEPS_CUTTING: &str = "the model's answers keep hitting the length limit (max_tokens on the card, or its context)";
 /// How often in a row an answer may be stopped because it only repeats itself.
 const LOOPS: u32 = 2;
-const REPEATING: &str =
-    "(You were only repeating yourself, so that answer was stopped. Try something different, or say what's in the way.)";
+const REPEATING: &str = "(You were only repeating yourself, so that answer was stopped. Try something different, or say what's in the way. If \
+     the same thing really is needed that often, have a command write it.)";
 const TOO_LONG: &str = "(Your answer was cut off at the length limit. Carry on in smaller pieces, and write long text to files.)";
 /// Everything that bobs says to the model by itself, so it isn't taken for something the owner said.
 pub const OURS: [&str; 4] = [NUDGE, EMPTY, REPEATING, TOO_LONG];
