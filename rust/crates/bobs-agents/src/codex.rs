@@ -2,7 +2,7 @@
 
 use crate::claude::{shorten, text};
 use crate::program::{Finish, find, run};
-use crate::{End, Host, RULES, Turn};
+use crate::{End, Host, Turn};
 use bobs_proto::json::{self, Value};
 use bobs_proto::{EndState, Stop, Subscription, What};
 use std::path::Path;
@@ -44,7 +44,7 @@ impl Codex<'_> {
             command.args(["-m", model]);
         }
         command.args(session).arg("-");
-        let prompt = format!("{}\n\n{RULES}\n\n---\n\n{}", turn.about, turn.ask);
+        let prompt = format!("{}\n\n---\n\n{}", turn.told(), turn.ask);
         let mut reader = Reader { last: String::new(), failed: None, started: Instant::now() };
         let done = run(command, self.project, &turn.mark, &prompt, self.time, stop, &mut |line| reader.line(line, host));
         let done = done.map_err(|e| format!("Codex couldn't start: {e}"))?;

@@ -1,7 +1,7 @@
 //! The guide sets up projects with the owner. It's a card that's told what there is, and ends its answer with lines such
 //! as `PROJECT shop: ~/code/shop`. bobs checks those and does them, so the guide can't do anything else.
 
-use crate::board::{Asked, Board, Member, Message, Sent, State, check_name, complete, start};
+use crate::board::{Asked, Board, Member, Message, Sent, State, check_name, complete, real, start};
 use crate::discover::{PORTS, discover};
 use crate::place::Place;
 use crate::prompt;
@@ -12,6 +12,7 @@ use bobs_proto::{
 };
 use bobs_store::{make_dir, write_json};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -135,12 +136,12 @@ fn drafted_note(draft: &SetUp) -> String {
     if let Some(skills) = &draft.skills {
         lines.push(format!("SKILLS {}", if skills.is_empty() { "none".into() } else { skills.join(", ") }));
     }
-    if !draft.first.is_empty() {
-        lines.push(format!("FIRST {}", draft.first));
+    if let Some(first) = &draft.first {
+        lines.push(format!("FIRST {}", if first.is_empty() { "none" } else { first }));
     }
     format!(
         "\n\n(This is from bobs, not your owner. Nothing has been set up yet. What you wanted is below. If your owner still wants \
-         it, write the lines again; what you leave out comes from here.\n\n{}\n)",
+         it, write the lines again; what you leave out comes from here. FIRST none starts no work.\n\n{}\n)",
         lines.join("\n")
     )
 }
@@ -160,9 +161,7 @@ impl State {
         out.folder = out.folder.or(draft.folder);
         out.cards = out.cards.or(draft.cards);
         out.skills = out.skills.or(draft.skills);
-        if out.first.is_empty() {
-            out.first = draft.first;
-        }
+        out.first = out.first.or(draft.first);
         for (name, on) in draft.add {
             // Without a team, all cards work there.
             let needed = out.cards.as_ref().is_none_or(|team| team.iter().any(|(n, _)| *n == name));
@@ -194,7 +193,7 @@ impl State {
         let near = near.unwrap_or(full("~/Projects")?);
         let folder = s.folder.as_deref().map_or(Ok(near.join(&s.project)), full)?;
         // Where it really is, not what a link is called.
-        let folder = folder.canonicalize().unwrap_or(folder).display().to_string();
+        let folder = real(&folder).display().to_string();
         let (name, skills_off) = (s.project.clone(), Vec::new());
         Ok(match usual {
             Some(usual) => Project { name, folder, skills_off, ..usual },
@@ -209,6 +208,10 @@ impl Board {
         let mut state = self.state();
         write_json(&self.home.paths.guided(), &on).map_err(|e| e.to_string())?;
         state.guided = on;
+        // The question isn't on the board any more.
+        if let Some(asked) = state.asked.take_if(|_| !on) {
+            state.draft = Some(asked.setup);
+        }
         self.signal.raise();
         Ok(())
     }
@@ -220,7 +223,11 @@ impl Board {
             return Err("the message is empty".into());
         }
         // An answer of the owner to bobs itself. No agent gets to say this yes.
-        let asked = self.state().asked.take();
+        let asked = {
+            let mut state = self.state();
+            state.guide_card()?; // or it goes on waiting
+            state.asked.take()
+        };
         if let Some(asked) = asked {
             self.signal.raise();
             if is_yes(text) {
@@ -343,6 +350,7 @@ impl Board {
             }
             project.skills.clone_from(skills);
             project.skills.sort();
+            project.skills.dedup();
         }
         let team = team_of(&project, &cards);
         if team.is_empty() {
@@ -355,8 +363,11 @@ impl Board {
             new_team = team_of(before, &state.cards) != team;
             new_skills = sorted(&before.skills) != sorted(&project.skills);
         } else {
+            self.free_folder(&state, &project)?;
             let folder = printable(&project.folder);
-            if fs::read_dir(&project.folder).is_ok_and(|mut d| d.next().is_some()) {
+            // If it can't be looked into, there could be some.
+            let empty = fs::read_dir(&project.folder).map_or_else(|e| e.kind() == ErrorKind::NotFound, |mut d| d.next().is_none());
+            if !empty {
                 ask.push(format!("There are files in {folder} already, and the agents of {} could change them.", project.name));
             } else if ask.is_empty() {
                 (new_team, new_skills) = (false, false); // it needs no yes
@@ -378,27 +389,31 @@ impl Board {
             return Ok(Went::Asks(question));
         }
         let (name, folder) = (project.name.clone(), printable(&project.folder));
-        // The cards come first, so that a project never names one that isn't there.
-        if !added.is_empty() {
+        // The cards come first, so that a project never names one that isn't there. Without the project, they go again.
+        let old = (!added.is_empty()).then(|| state.cards.clone());
+        if old.is_some() {
             self.set_cards(&mut state, cards)?;
         }
-        if known.is_none() {
-            self.put_project(&mut state, project, true)?;
-            done.push(format!("{name} is ready, in {folder}. Working there: {team}. Skills: {skills}."));
-        } else {
-            if let Some(place) = known {
-                let mut open = place.lock();
-                let before = std::mem::replace(&mut open.project, project);
-                drop(open);
-                if let Err(why) = self.save_projects(&state, None) {
-                    place.lock().project = before;
-                    return Err(why);
-                }
-            }
-            done.push(format!("In {name} now: {team}. Skills: {skills}."));
+        let stored = match &known {
+            Some(place) => self.change_project(&state, place, project),
+            None => self.put_project(&mut state, project, true),
+        };
+        if let Err(why) = stored {
+            old.map_or(Ok(()), |old| self.set_cards(&mut state, old))?;
+            return Err(why);
         }
+        done.push(if known.is_some() {
+            format!("In {name} now: {team}. Skills: {skills}.")
+        } else {
+            format!("{name} is ready, in {folder}. Working there: {team}. Skills: {skills}.")
+        });
         state.draft.take_if(|d| d.project == name);
-        Ok(Went::Done(done.join(" "), Some((name, s.first))))
+        Ok(Went::Done(done.join(" "), Some((name, s.first.unwrap_or_default()))))
+    }
+
+    fn change_project(&self, state: &State, place: &Place, project: Project) -> Result<(), String> {
+        let before = std::mem::replace(&mut place.lock().project, project);
+        self.save_projects(state, None).inspect_err(|_| place.lock().project = before)
     }
 
     /// Get the work going, and say what came of it.
@@ -449,6 +464,14 @@ fn seat(project: &mut Project, cards: &[Card], team: &[(String, Vec<Role>)]) -> 
 }
 
 impl Guide {
+    /// The owner wrote something else before they could see bobs' question, so it's a draft now. Returns what to tell the guide.
+    pub fn unanswered(&self) -> String {
+        let mut state = self.board.state();
+        let Some(asked) = state.asked.take() else { return String::new() };
+        self.board.signal.raise();
+        drafted_note(state.draft.insert(asked.setup))
+    }
+
     /// Do what an answer wants, and leave the rest of it for the owner. An error is for the guide, who can correct it.
     pub fn follow(&self, job: &Job, answer: &mut String) -> Result<(), String> {
         let (said, lines) = split_setup(answer);

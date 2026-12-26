@@ -216,26 +216,32 @@ impl Board {
         self.put_project(&mut self.state(), project, create)
     }
 
-    pub fn put_project(&self, state: &mut State, mut project: Project, create: bool) -> Result<(), String> {
+    /// Whether this can be a new project. Returns where its folder really is, or will be.
+    pub fn free_folder(&self, state: &State, project: &Project) -> Result<PathBuf, String> {
         check_name(&project.name)?;
-        let folder = Path::new(&project.folder);
-        if !folder.is_absolute() {
+        if !Path::new(&project.folder).is_absolute() {
             return Err("the project's folder must be a full path".into());
         }
         if state.projects.contains_key(&project.name) {
             return Err(format!("there's already a project called {}", project.name));
         }
-        let apart = |folder: &Path| {
-            let other = state.projects.values().map(|p| p.lock().project.clone()).find(|p| overlap(Path::new(&p.folder), folder));
-            other.map_or(Ok(()), |p| Err(format!("that folder overlaps with the project {}", p.name)))
-        };
-        if create && !folder.exists() {
-            apart(folder)?; // before anything is made
-            fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let folder = real(Path::new(&project.folder));
+        if folder.exists() {
+            can_be_project(&self.home.paths, &folder)?;
+        } else {
+            is_yours(&self.home.paths, &folder)?;
         }
-        let folder = can_be_project(&self.home.paths, folder)?;
+        let other = state.projects.values().map(|p| p.lock().project.clone()).find(|p| overlap(Path::new(&p.folder), &folder));
+        other.map_or(Ok(folder), |p| Err(format!("that folder overlaps with the project {}", p.name)))
+    }
+
+    pub fn put_project(&self, state: &mut State, mut project: Project, create: bool) -> Result<(), String> {
+        let folder = self.free_folder(state, &project)?; // before anything is made
+        if create {
+            fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        }
+        let folder = can_be_project(&self.home.paths, &folder)?;
         project.folder = folder.to_str().ok_or("the folder's name isn't valid text")?.to_string();
-        apart(&folder)?;
         let place = Place::open(project.clone(), &self.home.paths, self.signal.clone()).map_err(|e| e.to_string())?;
         self.save_projects(state, Some(&project))?;
         state.projects.insert(project.name, Arc::new(place));
@@ -772,15 +778,30 @@ pub fn can_be_project(paths: &Paths, folder: &Path) -> Result<PathBuf, String> {
     if !folder.is_dir() {
         return Err(format!("{} isn't a folder", folder.display()));
     }
+    is_yours(paths, &folder)?;
+    Ok(folder)
+}
+
+/// Where a folder really is, not what a link is called. It may not be there yet.
+pub fn real(folder: &Path) -> PathBuf {
+    match (folder.canonicalize(), folder.parent(), folder.file_name()) {
+        (Ok(folder), ..) => folder,
+        (_, Some(parent), Some(name)) => real(parent).join(name),
+        _ => folder.into(),
+    }
+}
+
+/// `folder` is a real path.
+fn is_yours(paths: &Paths, folder: &Path) -> Result<(), String> {
     for p in [&paths.config, &paths.data, &paths.run].into_iter().filter_map(|p| p.canonicalize().ok()) {
-        if overlap(&p, &folder) {
+        if overlap(&p, folder) {
             return Err(format!("{} holds this program's own files, so it can't be a project", folder.display()));
         }
     }
-    if std::env::home_dir().and_then(|h| h.canonicalize().ok()).is_some_and(|h| h.starts_with(&folder)) {
+    if std::env::home_dir().and_then(|h| h.canonicalize().ok()).is_some_and(|h| h.starts_with(folder)) {
         return Err("your whole home folder can't be a project; choose a folder inside it".into());
     }
-    Ok(folder)
+    Ok(())
 }
 
 fn overlap(a: &Path, b: &Path) -> bool {

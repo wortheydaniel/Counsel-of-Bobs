@@ -17,7 +17,7 @@ bobs - AI agents that work on your projects
 
   bobs [PROJECT]                     open the board (in a project's folder: that project)
 
-  bobs guide WHAT...                 say what you want to work on; an agent suggests a setup and bobs does it (or: yes)
+  bobs guide WHAT...                 say what you want to work on; an agent suggests how to set it up, and bobs does it
   bobs mode [guided|bare]            how the board starts: with the guide, or with only the list of projects
 
   bobs project add FOLDER [NAME]     add a project

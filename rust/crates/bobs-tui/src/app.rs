@@ -364,7 +364,9 @@ impl App {
         let Some(at) = self.overview.projects.iter().position(|p| Some(&p.project.name) == self.ready.as_ref()) else { return Vec::new() };
         let name = self.ready.take().unwrap_or_default();
         self.row = at;
-        if self.prompt.as_ref().is_some_and(|p| !p.text.is_empty()) {
+        // Not while you're typing, or looking at something else.
+        let busy = self.skills.is_some() || self.browser.is_some() || self.picker.is_some();
+        if busy || self.prompt.as_ref().is_some_and(|p| !p.text.is_empty()) {
             self.say(format!("{name} is ready. You can open it in the list."), true);
             return Vec::new();
         }
@@ -1033,6 +1035,8 @@ impl App {
                 self.prompt = None;
                 return self.list_key(key);
             }
+            // The letters that come next would be keys for the list.
+            Key::Enter if p.what == Typing::Guide && p.text.iter().all(|c| c.is_whitespace()) => {}
             Key::Enter => {
                 let text: String = p.text.iter().collect();
                 let what = p.what;

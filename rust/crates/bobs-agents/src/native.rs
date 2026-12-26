@@ -76,7 +76,7 @@ pub struct NativeLoop<'a> {
 impl NativeLoop<'_> {
     fn instructions(&self, turn: &Turn) -> String {
         if turn.talks {
-            return format!("{}\n\n{RULES}", turn.about);
+            return turn.told();
         }
         format!(
             "{}\n\n{}\n\n{RULES}\n\n\

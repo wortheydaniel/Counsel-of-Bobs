@@ -71,6 +71,7 @@ impl Job {
                 if let Err(why) = guide.follow(&self, &mut end.text) {
                     rounds += 1;
                     if rounds <= CORRECTIONS {
+                        self.event(What::Note { text: format!("That can't be set up: {why}. It tries again.") });
                         self.turn.ask = format!(
                             "(This is from bobs, not your owner.) That couldn't be set up: {why}. Correct it, and write all the setup lines again."
                         );
@@ -79,7 +80,7 @@ impl Job {
                     }
                     end = End { state: EndState::Error, text: format!("this couldn't be set up: {why}") };
                 }
-            } else if answered {
+            } else if answered && self.guide.is_none() {
                 self.take_notes(&mut end.text);
             }
             let hands = if self.helpers.is_empty() || end.state != EndState::Done { Vec::new() } else { hand::read(&end.text) };
@@ -113,7 +114,11 @@ impl Job {
                 let _ = open.add(self.run, &self.card.name, self.everyone, note);
                 return open.end(self.run, end.state, &end.text);
             }
+            drop(open);
             self.turn.ask = waiting.join("\n\n");
+            if let Some(guide) = &self.guide {
+                self.turn.ask += &guide.unanswered();
+            }
             self.fresh = false;
         }
     }

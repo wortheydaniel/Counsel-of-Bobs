@@ -819,7 +819,13 @@ fn bottom(app: &App, s: &mut Screen) {
         let after: String = shown.iter().skip(p.cursor + 1).collect();
         let x = s.put(x, y, w, &after, Style::WHITE);
         if p.what == Typing::Guide && p.text.is_empty() {
-            s.put(x + 1, y, w, "what do you want to work on?   ↑↓ your projects   Esc keys", Style::HELP);
+            let mut x = x + 1;
+            for hint in ["what do you want to work on?", "↑↓ your projects", "Esc keys"] {
+                if x + text_width(hint) > w {
+                    break;
+                }
+                x = s.put(x, y, w, hint, Style::HELP) + 3;
+            }
         }
         return;
     }
@@ -893,8 +899,8 @@ fn bottom(app: &App, s: &mut Screen) {
             ("n", "new folder"),
             ("s", "skills"),
             ("r", "remove from list"),
-            ("g", "guide on"),
             ("q", "quit"),
+            ("g", "guide on"),
         ]
     } else if app.narrow() {
         &[

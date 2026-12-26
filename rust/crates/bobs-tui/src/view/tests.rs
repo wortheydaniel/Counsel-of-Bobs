@@ -1049,6 +1049,34 @@ fn what_the_guide_sets_up_opens_by_itself() {
 }
 
 #[test]
+fn hints_are_whole_and_a_bare_enter_stays_with_the_guide() {
+    for width in [44, 58, 66, 74, 80] {
+        let (mut app, _) = with_guide(width, true);
+        app.on(Msg::Key(Key::Enter));
+        assert!(app.prompt.is_some());
+        let text = shown(&mut app);
+        let last = text.lines().last().unwrap().trim_end();
+        assert!(["work on?", "your projects", "Esc keys"].iter().any(|end| last.ends_with(end)), "{width}: {last}");
+    }
+    assert!(shown(&mut app(100, 24)).contains("q quit  g guide on"));
+}
+
+#[test]
+fn what_you_are_looking_at_isnt_taken_over() {
+    for key in ["s", "a"] {
+        let (mut app, _) = with_guide(150, true);
+        app.on(Msg::Key(Key::Esc));
+        keys(&mut app, key);
+        let mut all = app.overview.clone();
+        let project = Project { name: "garden".into(), ..all.projects[0].project.clone() };
+        all.projects.push(ProjectState { project, ..all.projects[0].clone() });
+        app.on(Msg::Event(0, Event { time: NOW + 1, ..event(1, "claude", true, What::Opened { project: "garden".into() }) }));
+        assert_eq!(app.on(Msg::Overview(all)), []);
+        assert!(app.project.is_none() && (app.skills.is_some() || app.browser.is_some()), "{key}");
+    }
+}
+
+#[test]
 fn a_project_you_are_in_isnt_taken_over() {
     let opened = |time| Event { time, ..event(1, "claude", true, What::Opened { project: "garden".into() }) };
     let (mut app, _) = with_guide(150, true);

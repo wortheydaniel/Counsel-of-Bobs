@@ -106,7 +106,7 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
          CARDS claude (lead, reviewer), qwen (worker)\n\
          SKILLS coding, code-review\n\
          FIRST Build a small website from the texts in ~/Documents/garden.\n\n\
-         - PROJECT is first: a name in lowercase letters, digits and hyphens, and its folder. A new folder gets made. For a project that's \
+         - PROJECT is first: a name in lowercase letters, digits and hyphens, and its folder, from / or ~/ on. A new folder gets made. For a project that's \
            there already, only its name.\n\
          - CARDS lists everyone who works there, with their roles. The others are switched off there. One leads: it does what the owner asks, \
            or hands it out. A worker does what the lead hands out and may change files. A researcher finds things out and a reviewer checks \
@@ -118,19 +118,19 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
          - A new card needs a line before that: ADD, a name, and what it runs on, exactly as listed below. Such as: ADD helper: codex. Do \
            that only if the owner asks for it or there's no card yet that can do the work.\n\
          - Leave these lines out while you still have a question. Use only what's listed below.\n\n\
-         Suggest it and write the lines in the same reply, because without them nothing happens. Nothing is set up until bobs says so, so \
+         Nothing is set up until bobs says so, so \
          never say that it's done. bobs asks your owner for a yes by itself if a new project's folder has files in it, if a card would be \
          added, or if the team or the skills of a project that's there would change. Only your owner can say it. If they want something \
          else, write the lines again with that.\n\n\
-         You can't choose which model a card runs on; your owner can, with `w` on the card. How hard a card thinks can't be set here. You \
+         You can't change which model a card runs on; your owner can, with `w` on the card. How hard a card thinks can't be set here. You \
          don't know which models exist, so never say that one doesn't.\n"
     );
     out += "\nThe cards, which are the agents there are:\n";
     for c in facts.cards {
         let reach = match c.kind {
             CardKind::ClaudeCode(_) => "can open all of the owner's files",
-            CardKind::Antigravity(_) => "can read most of the owner's files, and change only the project's",
-            CardKind::ModelServer(_) | CardKind::OpenRouter(_) | CardKind::Codex(_) => "works with the project's files only",
+            CardKind::Codex(_) | CardKind::Antigravity(_) => "can read most of the owner's files, and change only the project's",
+            CardKind::ModelServer(_) | CardKind::OpenRouter(_) => "works with the project's files only",
         };
         let cost = match c.kind {
             CardKind::ModelServer(_) => "the owner's own computer, free",
@@ -168,11 +168,13 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
     }
     if let Some(folder) = facts.folder {
         out += &format!(
-            "\nYour owner is in the folder {}, which isn't a project. If they say \"here\" or \"this folder\", that's the folder for PROJECT.\n",
+            "\nYour owner is in the folder {} now, which isn't a project. Only if they say \"here\" or \"this folder\", make that one the \
+             project's folder, as it is, without copying it. Everything else that's new gets a folder of its own.\n",
             printable(folder)
         );
     }
-    out += "\nYou can't change anything yourself here, and you don't need to look at anything. Never write BLOCKED: here; just ask.";
+    out += "\nYou can't change anything yourself here, and you don't need to look at anything. Never write BLOCKED: here; just ask. If \
+            you suggest anything, end that same reply with its lines, and leave it to bobs to ask for a yes.";
     out
 }
 
@@ -400,7 +402,7 @@ mod tests {
         let facts = Facts { projects: &[], cards: &[], up: &BTreeMap::new(), found: &[], folder: Some("/tmp/here") };
         let text = guide("qwen", &facts, None, &[]);
         for want in
-            ["Nothing is set up until bobs says so", "Only your owner can say it", "can't choose which model", "never say that one doesn't"]
+            ["Nothing is set up until bobs says so", "Only your owner can say it", "can't change which model", "never say that one doesn't"]
         {
             assert!(text.contains(want), "{want}:\n{text}");
         }

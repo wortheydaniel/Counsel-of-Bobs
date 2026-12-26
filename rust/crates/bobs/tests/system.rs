@@ -67,9 +67,13 @@ impl Fixture {
     }
 
     fn wait_until_idle(&self) {
+        self.wait(true);
+    }
+
+    fn wait(&self, idle: bool) {
         let end = Instant::now() + Duration::from_secs(5);
-        while !self.ok(&["status"]).contains("nothing") {
-            assert!(Instant::now() < end, "it never finished");
+        while self.ok(&["status"]).contains("nothing") != idle {
+            assert!(Instant::now() < end, "it never {}", if idle { "finished" } else { "started" });
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -1177,7 +1181,8 @@ fn a_setup_that_cannot_be_is_corrected_or_changes_nothing() {
         last if last.contains("no card called nobody") => format!("Sorry.\nPROJECT one: {top}/one\nCARDS bob (lead)\nSKILLS none"),
         _ => format!("PROJECT two: {top}/shop/inside\nCARDS qwen (lead)"),
     });
-    assert!(f.ok(&["guide", "one"]).contains("one is ready"));
+    let shown = f.ok(&["guide", "one"]);
+    assert!(shown.contains("isn't on the list") && shown.contains("It tries again.\nSorry.\n! one is ready"), "{shown}");
     let why = f.fails(&["guide", "two"]);
     assert!(why.contains("couldn't be set up") && why.contains("overlaps with the project shop"), "{why}");
     assert_eq!((f.ok(&["projects"]).lines().count(), f.ok(&["cards"]).lines().count()), (2, 2));
@@ -1271,7 +1276,7 @@ fn a_draft_reaches_the_guide_with_a_message_that_joins_a_run_that_is_going() {
     assert!(f.ok(&["guide", "sort my photos"]).contains("There are files in "));
     // While the guide is still answering, the owner writes again: the draft goes with that message too.
     let mut busy = f.command(&["guide", "no thanks"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    f.wait(false);
     let shown = f.ok(&["guide", "nothing to add"]);
     busy.wait().unwrap();
     assert!(shown.contains("There are files in "), "{shown}");
@@ -1416,13 +1421,17 @@ fn a_setup_whose_cards_cannot_be_stored_leaves_no_project_behind() {
 #[test]
 fn a_card_alone_needs_a_yes_too() {
     let (_spare, url) = on_a_port();
-    let f = guided(move |_, last| if last == "a helper" { format!("ADD helper: {url} spare") } else { "Fine.".into() });
+    let f = guided(move |_, last| if last.starts_with("a helper") { format!("ADD helper: {url} spare") } else { "Fine.".into() });
     let shown = f.ok(&["guide", "a helper"]);
     assert!(shown.contains("The card helper would be added. It runs on spare. Type yes to go ahead"), "{shown}");
     assert_eq!(f.ok(&["cards"]).lines().count(), 2);
     // Clearing the chat takes the question away, so there's nothing to say yes to.
     let cleared = ask(&f, &json!({"do": "clear", "project": "@guide", "card": "everyone"}));
     assert!(cleared["error"].is_null(), "{cleared}");
+    assert!(f.ok(&["guide", "yes"]).contains("Fine."));
+    // So does switching the guide off.
+    f.ok(&["guide", "a helper"]);
+    f.ok(&["mode", "bare"]);
     assert!(f.ok(&["guide", "yes"]).contains("Fine."));
     f.ok(&["guide", "a helper"]);
     assert!(f.ok(&["guide", "yes"]).contains("Added the card helper: spare."));
@@ -1496,11 +1505,96 @@ fn a_newer_setup_takes_the_place_of_an_older_question() {
     fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
     // The owner changes their mind while the guide is still busy with the first message.
     let mut busy = f.command(&["guide", "sort my photos"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    f.wait(false);
     assert!(f.ok(&["guide", "no, a blog"]).contains("blog is ready"));
     busy.wait().unwrap();
     assert!(f.ok(&["guide", "yes"]).contains("Yes to what?"));
     assert!(!f.ok(&["projects"]).contains("photos"));
+}
+
+#[test]
+fn a_message_sent_before_the_question_is_no_answer_to_it() {
+    use std::os::unix::fs::PermissionsExt;
+    // A program reads what the owner wrote meanwhile only after its answer, when bobs has asked already.
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    let (script, photos) = (f.top.join("claude"), f.top.join("photos"));
+    fs::create_dir(&photos).unwrap();
+    fs::write(photos.join("a.jpg"), "x").unwrap();
+    let said = |text: &str| format!(r#"printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"{text}"}}'"#);
+    let text = format!(
+        "#!/bin/sh\nasked=$(cat)\necho \"$asked\" >> {0}/asked\nif [ -e {0}/more ]; then {2}; else touch {0}/more; sleep 0.7; {1}; fi\n",
+        f.top.display(),
+        said(&format!("PROJECT photos: {}\\nCARDS claude (lead)", photos.display())),
+        said("Fine."),
+    );
+    fs::write(&script, text).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    f.ok(&["card", "remove", "qwen"]);
+    f.ok(&["card", "add", "claude", "--program", script.to_str().unwrap()]);
+    let mut busy = f.command(&["guide", "sort my photos"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    f.wait(false);
+    f.ok(&["guide", "no thanks"]);
+    busy.wait().unwrap();
+    let asked = fs::read_to_string(f.top.join("asked")).unwrap();
+    assert!(asked.contains("no thanks\n\n(This is from bobs, not your owner. Nothing has been set up yet."), "{asked}");
+    f.ok(&["guide", "yes"]);
+    assert_eq!(f.ok(&["projects"]).lines().count(), 1);
+}
+
+#[test]
+fn a_setup_that_fails_leaves_no_new_card_behind() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |_, _| format!("ADD helper: {url} spare\nPROJECT shop"));
+    assert!(f.ok(&["guide", "a helper"]).contains("Type yes to go ahead"));
+    // The board can't write its list of projects while this folder is in the way.
+    let projects = f.top.join("home/config/projects.json");
+    fs::remove_file(&projects).unwrap();
+    fs::create_dir(&projects).unwrap();
+    assert!(f.fails(&["guide", "yes"]).contains("It failed"));
+    assert_eq!(f.ok(&["cards"]).lines().count(), 2);
+    assert_eq!(f.ok(&["roles"]), "qwen  lead  priority 10\nbob  worker  priority 10\n");
+}
+
+#[test]
+fn a_folder_that_cannot_be_looked_into_is_asked_about() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = guided(|top, _| format!("PROJECT notes: {top}/locked\nCARDS qwen (lead)"));
+    let locked = f.top.join("locked");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("mine.txt"), "x").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(f.ok(&["guide", "notes"]).contains("There are files in "));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn a_folder_that_cannot_be_is_refused_before_bobs_asks() {
+    let (_spare, url) = on_a_port();
+    let f = guided(move |top, last| {
+        let folder = if last.starts_with("behind a link") || last.contains("overlaps") { "link/sub" } else { "home/data/sub" };
+        format!("ADD helper: {url} spare\nPROJECT sub: {top}/{folder}\nCARDS qwen (lead)")
+    });
+    std::os::unix::fs::symlink(f.top.join("shop"), f.top.join("link")).unwrap();
+    assert!(f.fails(&["guide", "behind a link"]).contains("overlaps with the project shop"));
+    assert!(f.fails(&["guide", "with bobs' own files"]).contains("own files"));
+    assert!(!f.top.join("shop/sub").exists() && !f.top.join("home/data/sub").exists());
+    assert_eq!((f.ok(&["projects"]).lines().count(), f.ok(&["cards"]).lines().count()), (1, 2));
+}
+
+#[test]
+fn a_draft_can_go_ahead_without_its_first_message() {
+    let f = guided(|top, last| {
+        let first = if last.starts_with("sort my photos") { "Sort them." } else { "none" };
+        format!("PROJECT photos: {top}/photos\nCARDS qwen (lead)\nFIRST {first}")
+    });
+    fs::create_dir(f.top.join("photos")).unwrap();
+    fs::write(f.top.join("photos/a.jpg"), "x").unwrap();
+    f.ok(&["guide", "sort my photos"]);
+    f.ok(&["guide", "only make the project"]);
+    assert!(f.ok(&["guide", "yes"]).contains("photos is ready"));
+    f.wait_until_idle();
+    let events = fs::read_to_string(f.top.join("home/data/projects/photos/events.jsonl")).unwrap_or_default();
+    assert!(!events.contains("asked"), "{events}");
 }
 
 #[test]
