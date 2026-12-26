@@ -13,6 +13,13 @@ use std::path::Path;
 const BACKGROUND: usize = 8_000;
 const ONE_MESSAGE: usize = 2_000;
 
+/// Where an agent is. Without this, "add another agent" is work with files to it. Cards stay the owner's to change, as with the guide.
+const BOARD: &str = " You work in bobs, a board where AI agents work on projects. Each agent on it is a card, and so are you. If your owner \
+                     asks to add, change or remove an agent or an AI model here, that's about its card, not about files. Only they can \
+                     change cards, so don't look for anything and just tell them the key on the board: `a` adds a card, `o` switches one \
+                     on or off in this project, `w` changes its model and `r` removes it from all projects. It's different for an agent \
+                     or a model in something you're making, such as in a program's code: that's ordinary work.";
+
 /// `helps` is the lead and the role, if the lead asks and not the owner.
 pub fn about(me: &Member, project: &Project, team: &[Member], everyone: bool, changes: bool, helps: Option<(&str, Role)>) -> String {
     let name = &me.card.name;
@@ -33,6 +40,7 @@ pub fn about(me: &Member, project: &Project, team: &[Member], everyone: bool, ch
         }
         return out;
     }
+    out += BOARD;
     let others: Vec<_> = team.iter().filter(|m| m.card.name != *name).collect();
     if !others.is_empty() {
         let list = others.iter().map(|m| format!("{} ({})", m.card.name, m.seat.names())).collect::<Vec<_>>().join(", ");
@@ -117,6 +125,10 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
            where files are. Leave it out if they only want something set up or changed.\n\
          - A new card needs a line before that: ADD, a name, and what it runs on, exactly as listed below. Such as: ADD helper: codex. Do \
            that only if the owner asks for it or there's no card yet that can do the work.\n\
+         - If they ask what they have or what could be added, they mean agents and models for cards. Answer that yourself: name the ones \
+           listed below. Nobody has to look for them, so it's not work for FIRST.\n\
+         - If one that they want isn't listed, say so, and never take another one in its place. They can add it with `a` in the project. \
+           For one at OpenRouter, they save their key with `bobs key openrouter` first.\n\
          - Leave these lines out while you still have a question. Use only what's listed below.\n\n\
          Nothing is set up until bobs says so, so \
          never say that it's done. bobs asks your owner for a yes by itself if a new project's folder has files in it, if a card would be \
@@ -142,7 +154,9 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
     }
     out += "If the work needs files from elsewhere on this computer, let one lead that can open them, and have it copy them into the project.\n";
     let new: Vec<_> = facts.found.iter().filter_map(|f| on(f, facts.cards)).collect();
-    if !new.is_empty() {
+    if new.is_empty() {
+        out += "\nbobs found nothing else on this computer that a new card could run on.\n";
+    } else {
         out += &format!("\nWhat a new card could run on:\n- {}\n", new.join("\n- "));
     }
     out += "\nThe skills:\n";
@@ -406,5 +420,43 @@ mod tests {
         {
             assert!(text.contains(want), "{want}:\n{text}");
         }
+    }
+
+    #[test]
+    fn the_guide_knows_what_could_be_added_and_what_could_not() {
+        let told =
+            |found: &[Found]| guide("qwen", &Facts { projects: &[], cards: &[], up: &BTreeMap::new(), found, folder: None }, None, &[]);
+        let (some, none) = (told(&[Found::Codex]), told(&[]));
+        assert!(some.contains("What a new card could run on:\n- codex\n") && !some.contains("found nothing else"), "{some}");
+        assert!(none.contains("found nothing else on this computer") && !none.contains("could run on:"), "{none}");
+        for text in [some, none] {
+            assert!(text.contains("never take another one in its place") && text.contains("`bobs key openrouter`"), "{text}");
+        }
+    }
+
+    #[test]
+    fn agents_know_that_the_board_has_cards_which_are_not_theirs_to_change() {
+        let project = Project {
+            name: "shop".into(),
+            folder: "/tmp/shop".into(),
+            off: Vec::new(),
+            seats: Default::default(),
+            skills: Vec::new(),
+            skills_off: Vec::new(),
+        };
+        let cards = [CardKind::ClaudeCode(Default::default()), CardKind::Codex(Default::default())];
+        let team = cards.into_iter().zip(["one", "two"]).map(|(kind, name)| {
+            let card = Card { name: name.into(), lead: name == "one", kind };
+            Member { seat: project.seat(&card), card }
+        });
+        let team: Vec<_> = team.collect();
+        for (me, everyone, changes) in [(&team[0], false, true), (&team[0], true, true), (&team[1], false, false)] {
+            // Also one that's alone there, because that's when others are added.
+            for team in [&team[..], std::slice::from_ref(me)] {
+                assert!(about(me, &project, team, everyone, changes, None).contains(BOARD));
+            }
+        }
+        // From the lead it only gets work.
+        assert!(!about(&team[1], &project, &team, false, true, Some(("one", Role::Worker))).contains(BOARD));
     }
 }

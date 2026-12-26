@@ -13,7 +13,7 @@ There are two ways to start, and `g` in the list of projects switches between th
 You: I want a small website for my garden. The texts are in ~/Documents/garden.
 ```
 
-When it's set up, the project opens by itself, unless you're typing. You can also have something changed that's there already, such as "leave codex out of shop" or "let qwen lead the blog", or have an agent added that this computer has.
+When it's set up, the project opens by itself, unless you're typing. You can also have something changed that's there already, such as "leave codex out of shop" or "let qwen lead the blog", or have an agent added that this computer has. Ask it which ones there are. One that it doesn't find, or a model at [OpenRouter](#openrouter), you add yourself.
 
 - **Who it is:** the card that leads new projects, which is the first one you added. If its model server is off, another card does it. Without any card, you pick one first.
 - **What it does:** it suggests, bobs checks that and does it, and the chat says what came of it. The guide can't say yes for you, approve skills, remove a project or a card, change files or change a card's model. For that, there's `w` on the card.
@@ -77,7 +77,7 @@ The **SYSTEM** line at the top shows how busy the computer is:
 
 ## Cards
 
-Cards are shared by all projects. A new one is switched on everywhere until you switch it off.
+Cards are shared by all projects. A new one is switched on everywhere until you switch it off. In a project, only you change them. If you ask an agent there to add another, it tells you the key.
 
 When you start a project or press `a`, bobs looks for `claude`, `codex`, `agy` (Antigravity), and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
 
