@@ -139,7 +139,12 @@ impl Antigravity<'_> {
         let home = std::env::home_dir().unwrap_or_default();
         let secret = SECRET.iter().map(|s| home.join(s)).filter(|s: &PathBuf| !project.starts_with(s));
         deny.extend(secret.map(|s| format!("read_file({})", s.display())));
-        deny.push(format!("read_file({})", real(self.key).display()));
+        // Also when it's behind a link, and when the owner only saves one while this works.
+        let folder = self.key.parent().map(real).unwrap_or_default();
+        let mut key = vec![self.key.to_path_buf(), real(self.key), folder.join(self.key.file_name().unwrap_or_default())];
+        key.sort();
+        key.dedup();
+        deny.extend(key.iter().map(|k| format!("read_file({})", k.display())));
         deny.extend(turn.skills.as_deref().map(write));
         if turn.changes {
             allow.push(write(&project));

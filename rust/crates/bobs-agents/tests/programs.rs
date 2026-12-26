@@ -406,3 +406,23 @@ fn agents_say_which_models_they_have() {
     let (found, ..) = ask("echo 'please sign in' >&2; exit 1", CardKind::Antigravity);
     assert!(found.unwrap_err().contains("please sign in"));
 }
+
+#[test]
+fn antigravity_cant_read_the_key_behind_a_link() {
+    let f = Fixture::new(AGY);
+    let (real, link) = (f.top.canonicalize().unwrap().join("real"), f.top.join("link"));
+    fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let key = link.join("key");
+    // The owner may save one while it works, so it counts before it's there.
+    for there in [false, true] {
+        if there {
+            fs::write(&key, "k").unwrap();
+        }
+        Antigravity { settings: &f.settings, project: &f.top, key: &key, time: Duration::from_secs(20) }.run(&work(), None, &f, &f.stop);
+        let args = f.file("args");
+        for path in [&key, &real.join("key")] {
+            assert!(args.contains(&format!("\"read_file({})\"", path.display())), "{there} {}", path.display());
+        }
+    }
+}

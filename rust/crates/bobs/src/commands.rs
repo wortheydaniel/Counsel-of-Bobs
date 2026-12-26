@@ -4,7 +4,7 @@ use crate::client::{Client, Replies};
 use crate::show::Show;
 use crate::{about, daemon, doctor, import, jobs, key, service, skills};
 use bobs_proto::{
-    Card, CardKind, EndState, ModelOffer, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat,
+    Card, CardKind, Data, EndState, ModelOffer, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat,
     Subscription, What, printable, short_name,
 };
 use bobs_store::Paths;
@@ -27,6 +27,7 @@ bobs - AI agents that work on your projects
        [--model M] [--program PATH]
   bobs card add openrouter [NAME]    add a model at OpenRouter, paid from your credits
        --model M [--providers A,B]   only these providers may run it
+       [--may-keep | --may-train]    let them keep your work, or also train on it; without it, they keep nothing
        [--effort E] [--context N] [--vision] [--max-tokens N] [--program PATH]
   bobs card add URL [NAME]           add a model server, such as http://127.0.0.1:8001/v1
        [--model M] [--context N] [--vision]
@@ -34,6 +35,7 @@ bobs - AI agents that work on your projects
   bobs card remove NAME
   bobs model CARD [MODEL]            the models it can have, or swap to one; 'default' is the agent's own
        [--context N] [--vision]      for a model server's or OpenRouter's
+       [--may-keep | --may-train | --keep-nothing]   for OpenRouter's
   bobs cards                         list them
   bobs key openrouter                save your OpenRouter key; --clear removes it
   bobs roles [--project P]           what each card does in a project
@@ -110,7 +112,12 @@ pub fn run(arguments: &[String]) -> Done {
                 let limit = |most: Option<u64>| most.map_or(String::new(), |most| format!(", answers cut off at {most}"));
                 let place = match &c.card.kind {
                     CardKind::ModelServer(s) => format!(" at {}, {} tokens of context{}", s.url, s.context, limit(s.max_tokens)),
-                    CardKind::OpenRouter(s) => format!(", {} tokens of context{}", s.context, limit(s.max_tokens)),
+                    CardKind::OpenRouter(s) => {
+                        let only =
+                            if s.providers.is_empty() { String::new() } else { format!(", only from {}", s.providers.join(" and ")) };
+                        let effort = s.effort.as_ref().map_or(String::new(), |e| format!(", effort {e}"));
+                        format!(", {} tokens of context{}{only}{effort}", s.context, limit(s.max_tokens))
+                    }
                     CardKind::ClaudeCode(_) | CardKind::Codex(_) | CardKind::Antigravity(_) => String::new(),
                 };
                 println!("{}  {}{}", c.card.name, printable(&c.card.runs_on()), printable(&place));
@@ -207,6 +214,13 @@ impl Given {
         self.value(name).map(|v| v.parse().map_err(|_| format!("--{name} must be a number"))).transpose()
     }
 
+    /// What providers at OpenRouter may do with the work, if the owner says so.
+    fn data(&self) -> Result<Option<Data>, String> {
+        let mut all = self.flags.iter().filter_map(|f| Data::parse(f));
+        let data = all.next();
+        if all.next().is_some() { Err("choose one of --may-keep, --may-train and --keep-nothing".into()) } else { Ok(data) }
+    }
+
     pub fn no_more(&self, most: usize) -> Result<(), String> {
         self.rest.get(most).map_or(Ok(()), |extra| Err(format!("what's \"{extra}\" for? Try `bobs help`")))
     }
@@ -249,7 +263,7 @@ fn roles(paths: Paths, arguments: &[String]) -> Result<(), String> {
 
 /// List the models a card can have, or give it one.
 fn model(paths: Paths, arguments: &[String]) -> Result<(), String> {
-    let given = Given::read(arguments, &["context"], &["vision"])?;
+    let given = Given::read(arguments, &["context"], &["vision", "may-keep", "may-train", "keep-nothing"])?;
     given.no_more(2)?;
     let name = given.rest.first().ok_or("which card? `bobs cards` lists them")?;
     let client = Client::start(paths)?;
@@ -258,6 +272,13 @@ fn model(paths: Paths, arguments: &[String]) -> Result<(), String> {
     let (server, router) = (matches!(card.kind, CardKind::ModelServer(_)), matches!(card.kind, CardKind::OpenRouter(_)));
     if !server && !router && (given.flag("vision") || given.value("context").is_some()) {
         return Err("--context and --vision are for model servers and OpenRouter".into());
+    }
+    let data = given.data()?;
+    if data.is_some() && !router {
+        return Err("what providers may do with your work can only be chosen for a card at OpenRouter".into());
+    }
+    if data.is_some() && given.rest.len() < 2 {
+        return Err(format!("say the model too, also if it stays the same: bobs model {name} MODEL --may-keep"));
     }
     let offers = || match client.ask(&Request::CardModels { card: name.clone() })? {
         Reply::CardModels { offers } => Ok(offers),
@@ -285,7 +306,10 @@ fn model(paths: Paths, arguments: &[String]) -> Result<(), String> {
     let mut kind = card.kind.with_model(&offer)?;
     match &mut kind {
         CardKind::ModelServer(s) => s.vision |= given.flag("vision"),
-        CardKind::OpenRouter(s) => s.vision |= given.flag("vision"),
+        CardKind::OpenRouter(s) => {
+            s.vision |= given.flag("vision");
+            s.data = data.unwrap_or(s.data);
+        }
         CardKind::ClaudeCode(_) | CardKind::Codex(_) | CardKind::Antigravity(_) => {}
     }
     client.ask(&Request::ChangeCard { card: name.clone(), kind: kind.clone() })?;
@@ -352,9 +376,15 @@ fn add_project(paths: Paths, arguments: &[String]) -> Result<(), String> {
 }
 
 fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
-    let given = Given::read(arguments, &["model", "context", "max-tokens", "program", "providers", "effort"], &["vision"])?;
+    let options = ["model", "context", "max-tokens", "program", "providers", "effort"];
+    let given = Given::read(arguments, &options, &["vision", "may-keep", "may-train", "keep-nothing"])?;
     given.no_more(2)?;
     let what = given.rest.first().ok_or("add what? claude, codex, antigravity, openrouter or a server's address")?;
+    let data = given.data()?;
+    // Whoever says who may see the work must not be ignored.
+    if what != "openrouter" && (data.is_some() || given.value("providers").is_some() || given.value("effort").is_some()) {
+        return Err("--providers, --effort, --may-keep and --may-train are for cards at OpenRouter".into());
+    }
     let client = Client::start(paths)?;
     let own = || Subscription { model: given.value("model").map(Into::into), program: given.value("program").map(Into::into) };
     let (name, kind) = match what.as_str() {
@@ -363,13 +393,19 @@ fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
         "antigravity" | "agy" => ("antigravity".into(), CardKind::Antigravity(own())),
         "openrouter" => {
             let model = given.value("model").ok_or("say which model: --model qwen/qwen3.5-122b")?;
-            let providers = given.value("providers").unwrap_or_default().split(',').map(str::trim).filter(|p| !p.is_empty());
+            // As OpenRouter writes them. An empty list would mean all of them.
+            let name = |p: &str| Some(p.trim().trim_end_matches('/').to_lowercase()).filter(|p| !p.is_empty());
+            let providers: Vec<_> = given.value("providers").unwrap_or_default().split(',').filter_map(name).collect();
+            if given.value("providers").is_some() && providers.is_empty() {
+                return Err("which providers? Such as --providers fireworks,together/us".into());
+            }
             let settings = OpenRouter {
                 model: model.into(),
                 context: given.number("context")?.unwrap_or(0),
                 vision: given.flag("vision"),
                 max_tokens: given.number("max-tokens")?,
-                providers: providers.map(Into::into).collect(),
+                data: data.unwrap_or_default(),
+                providers,
                 effort: given.value("effort").map(Into::into),
                 program: given.value("program").map(Into::into),
             };

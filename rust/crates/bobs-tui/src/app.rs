@@ -8,8 +8,8 @@ use crate::skills::Skills;
 use crate::swap::Swap;
 use crate::system::Stats;
 use bobs_proto::{
-    Card, CardKind, CardState, EVERYONE, Event, Found, JobId, ModelServer, Offered, OpenRouter, Overview, Project, ProjectState, Reply,
-    Request, Role, Seat, Subscription, What, printable, short_name,
+    Card, CardKind, CardState, Data, EVERYONE, Event, Found, JobId, ModelServer, Offered, OpenRouter, Overview, Project, ProjectState,
+    Reply, Request, Role, Seat, Subscription, What, printable, short_name,
 };
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -52,6 +52,11 @@ pub enum Do {
 pub enum Purpose {
     /// Say this if it worked.
     Tell(String),
+    /// The same for a card at OpenRouter. If it didn't work, what was typed comes back, to be corrected.
+    AtOpenRouter {
+        done: String,
+        typed: String,
+    },
     /// Add a card for this server, once we know its models.
     Server {
         url: String,
@@ -410,6 +415,10 @@ impl App {
             Err(why) => {
                 self.say(why, false);
                 self.skill_error(&purpose);
+                if let (Purpose::AtOpenRouter { typed, .. }, true) = (&purpose, self.picker.is_some() && self.prompt.is_none()) {
+                    let text: Vec<char> = format!("{typed} ").chars().collect();
+                    self.prompt = Some(Prompt { what: Typing::Card, cursor: text.len(), text });
+                }
                 if let Purpose::Offers(card) = &purpose {
                     self.offered(card, None);
                 }
@@ -423,7 +432,7 @@ impl App {
             }
         };
         match purpose {
-            Purpose::Tell(text) => {
+            Purpose::Tell(text) | Purpose::AtOpenRouter { done: text, .. } => {
                 if !text.is_empty() {
                     self.say(text, true);
                 }
@@ -495,6 +504,22 @@ impl App {
         let free = free(&name, |n| self.card(n).is_some());
         let done = format!("Added {free}.");
         vec![Do::Ask(Request::AddCard { card: Card { name: free, lead: false, kind } }, Purpose::Tell(done))]
+    }
+
+    fn add_from_openrouter(&mut self, typed: &str, settings: &str) -> Vec<Do> {
+        let (model, context, data) = match at_openrouter(settings) {
+            Ok(found) => found,
+            Err(why) => {
+                self.say(why, false);
+                return Vec::new();
+            }
+        };
+        self.say("Asking OpenRouter about that model...", true);
+        let name = free(&short_name(&model), |n| self.card(n).is_some());
+        let settings = OpenRouter { model, context: context.unwrap_or(0), data: data.unwrap_or_default(), ..OpenRouter::default() };
+        let card = Card { name, lead: false, kind: CardKind::OpenRouter(Box::new(settings)) };
+        let purpose = Purpose::AtOpenRouter { done: format!("Added {}.", card.name), typed: typed.trim().into() };
+        vec![Do::Ask(Request::AddCard { card }, purpose)]
     }
 
     /// Do this once the owner says yes.
@@ -933,6 +958,9 @@ impl App {
                 self.offer_skills(Some(if address { text.into() } else { full_path(text) }))
             }
             Typing::Model | Typing::ModelContext => self.typed_model(what, text),
+            Typing::Card if text.split_whitespace().next() == Some("openrouter") => {
+                self.add_from_openrouter(text, text.trim_start().trim_start_matches("openrouter"))
+            }
             Typing::Card | Typing::Context => {
                 let mut words = text.split_whitespace().map(String::from);
                 let (first, second) = (words.next().unwrap_or_default(), words.next());
@@ -947,20 +975,6 @@ impl App {
                     "claude" => self.add_card(first, CardKind::ClaudeCode(own)),
                     "codex" => self.add_card(first, CardKind::Codex(own)),
                     "antigravity" | "agy" => self.add_card("antigravity".into(), CardKind::Antigravity(own)),
-                    "openrouter" => match second {
-                        Some(model) => {
-                            self.say("Asking OpenRouter about that model...", true);
-                            let context = context.and_then(Result::ok).unwrap_or(0);
-                            self.add_card(
-                                short_name(&model),
-                                CardKind::OpenRouter(Box::new(OpenRouter { model, context, ..OpenRouter::default() })),
-                            )
-                        }
-                        None => {
-                            self.say("Type the model too, such as openrouter qwen/qwen3.5-122b", false);
-                            Vec::new()
-                        }
-                    },
                     other => {
                         if let Some(url) = address(other) {
                             self.say("Asking the server which models it has...", true);
@@ -985,6 +999,23 @@ fn full_path(text: &str) -> String {
         _ if text.starts_with('/') => text.into(),
         _ => std::env::current_dir().unwrap_or_default().join(text).display().to_string(),
     }
+}
+
+/// What was typed about a model at OpenRouter: its name, and maybe its context size and what providers may do with the work.
+pub fn at_openrouter(text: &str) -> Result<(String, Option<u64>, Option<Data>), String> {
+    let (mut model, mut context, mut data) = (None, None, None);
+    for word in text.split_whitespace() {
+        if let Some(said) = Data::parse(word) {
+            data = Some(said);
+        } else if model.is_none() {
+            model = Some(word.to_string());
+        } else if let Ok(size) = word.replace(['.', ','], "").parse() {
+            context = Some(size);
+        } else {
+            return Err("After the model can only come its context size, --may-keep or --may-train.".into());
+        }
+    }
+    Ok((model.ok_or("Type the model too, such as openrouter qwen/qwen3.5-122b")?, context, data))
 }
 
 /// A name that isn't taken: `qwen`, then `qwen-2`.

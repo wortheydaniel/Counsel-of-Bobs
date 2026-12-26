@@ -63,7 +63,7 @@ pub fn draw(app: &mut App, s: &mut Screen) {
         let lines = [
             ("No cards yet.", Style::WHITE),
             ("", Style::TEXT),
-            ("A card is one agent: a model on your own computer, Claude Code, Codex or Antigravity.", Style::TEXT),
+            ("A card is one agent: a model on your own computer or at OpenRouter, Claude Code, Codex or Antigravity.", Style::TEXT),
             (
                 "Press  a  to see what this computer has. The first one you add becomes the lead: the one that does what you ask for in Everyone.",
                 Style::BRIGHT,
@@ -359,7 +359,7 @@ fn picker(app: &App, s: &mut Screen) {
         let x = s.put(1, y, w, if on { "▶ " } else { "  " }, Style::ACCENT);
         let strong = if on { Style::WHITE } else { Style::BRIGHT };
         let (mark, name, about) = match choice {
-            Choice::Address => ("    ", "Type or paste a server's address".to_string(), String::new()),
+            Choice::Address => ("    ", "Type or paste a server's address".to_string(), "or openrouter and a model".into()),
             Choice::New(Found::ClaudeCode) => ("[ ] ", "Claude Code".into(), "installed here, uses your own plan".into()),
             Choice::New(Found::Codex) => ("[ ] ", "Codex".into(), "installed here, uses your own plan".into()),
             Choice::New(Found::Antigravity) => ("[ ] ", "Antigravity".into(), "installed here, uses your own plan".into()),
@@ -743,7 +743,7 @@ fn bottom(app: &App, s: &mut Screen) {
             Typing::Message => format!(" ▸ {} ❯ ", app.selected),
             Typing::NewProject => " folder for the new project ❯ ".into(),
             Typing::ExistingProject => " folder to add ❯ ".into(),
-            Typing::Card => " server address (Ctrl+V pastes) ❯ ".into(),
+            Typing::Card => " server address (Ctrl+V pastes), or openrouter MODEL ❯ ".into(),
             Typing::Job => " what's the job? ❯ ".into(),
             Typing::Answer(job) => format!(" ▸ job {job} ❯ "),
             Typing::Note => " note ❯ ".into(),

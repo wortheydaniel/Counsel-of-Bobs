@@ -4,11 +4,11 @@
 //! OpenRouter needs `https://`, so `curl` does the talking. It reads the key from the owner's file by itself. So the key
 //! is never in its arguments, where every program on this computer could see it, and never in this program either.
 
-use crate::program::find;
+use crate::program::{ends_with_us, find, wait_a_little};
 use bobs_models::{Answer, Ask, Error, Model, Piece, read_answer, refusal};
 use bobs_proto::json::{self, Value, json};
-use bobs_proto::{Hook, ModelOffer, Stop};
-use std::collections::HashSet;
+use bobs_proto::{Data, Hook, ModelOffer, Stop};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -21,8 +21,8 @@ const SILENCE: &str = "120";
 /// Seconds, for a question that has a short answer.
 const QUICK: &str = "20";
 const MAX_REPLY: u64 = 8 << 20;
-/// What runs at providers that OpenRouter counts as keeping nothing. Some of them do keep what breaks their rules on safety.
-/// Whether those get work is a setting in the owner's account, which bobs can't see.
+/// What runs at providers that OpenRouter counts as keeping nothing. Those with `safety_retention` may keep any of it for a while,
+/// to look for abuse. Whether they get work is a setting in the owner's account, which bobs can't see.
 const KEEP_NOTHING: &str = "endpoints/zdr";
 const MAX_LINE: u64 = 64 << 10;
 
@@ -47,62 +47,85 @@ impl<'a> OpenRouter<'a> {
 
     /// The same settings, with what the owner left open filled in with what OpenRouter says about the model.
     pub fn complete(&self) -> Result<bobs_proto::OpenRouter, String> {
-        let about = self.get(&format!("models/{}/endpoints", self.settings.model))?;
-        let keep_nothing = self.get(KEEP_NOTHING)?;
         let mut done = self.settings.clone();
-        let allowed = |tag: &str| {
-            let is = |p: &String| tag.strip_prefix(p.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-            done.providers.is_empty() || done.providers.iter().any(is)
-        };
-        let mut ours: Vec<_> = keep_nothing.as_array().into_iter().flatten().filter(|e| e["model_id"] == done.model.as_str()).collect();
+        let (model, private) = (&done.model, done.data == Data::KeepNothing);
+        let about = self.get(&format!("models/{model}/endpoints"))?;
+        let list = if private { self.get(KEEP_NOTHING)? } else { Value::Null };
+        let all = || items(&about["endpoints"]);
+        // Without this, someone could think that nobody runs it.
+        let anyway = |open: bool| if private && open { ". If they may keep it, add --may-keep" } else { "" };
+        let sent = if private { " without keeping what it's sent" } else { "" };
+        let mut ours: Vec<_> = if private { items(&list).filter(|e| e["model_id"] == model.as_str()).collect() } else { all().collect() };
         if ours.is_empty() {
-            return Err(format!("no provider runs {} without keeping what it's sent, so bobs doesn't use it", done.model));
+            return Err(format!("no provider runs {model}{sent}{}", anyway(all().next().is_some())));
         }
-        ours.retain(|e| allowed(e["tag"].as_str().unwrap_or_default()));
+        ours.retain(|e| self.allows(e));
         if ours.is_empty() {
-            return Err(format!("none of the providers you allow runs {} without keeping what it's sent", done.model));
+            return Err(format!("none of the providers you allow runs {model}{sent}{}", anyway(all().any(|e| self.allows(e)))));
         }
         ours.retain(|e| calls_tools(e));
         if ours.is_empty() {
-            return Err(format!("{} can't call tools there, and agents work with those", done.model));
+            return Err(format!("{model} can't call tools there, and agents work with those"));
         }
         if done.context == 0 {
-            // Any of them may get the next question, so what the smallest one can take is what counts.
-            let smallest = ours.iter().filter_map(|e| e["context_length"].as_u64()).filter(|n| *n > 0).min();
-            done.context = smallest.ok_or("OpenRouter doesn't say how much context it has, so you have to")?;
+            done.context = smallest(ours).ok_or("OpenRouter doesn't say how much context it has, so you have to")?;
             // The owner couldn't know what a limit had to fit, or set it for another model.
             done.max_tokens = done.max_tokens.map(|most| most.min(done.context / 2));
         }
-        done.vision |= about["architecture"]["input_modalities"].as_array().is_some_and(|all| all.iter().any(|m| m == "image"));
+        done.vision |= items(&about["architecture"]["input_modalities"]).any(|m| m == "image");
         Ok(done)
     }
 
-    /// The models that can work as an agent, from providers that keep nothing.
+    /// The models that can work as an agent for this card.
     pub fn models(&self) -> Result<Vec<ModelOffer>, String> {
-        let (all, keep_nothing) = (self.get("models")?, self.get(KEEP_NOTHING)?);
-        let list = |of: &Value| of.as_array().cloned().unwrap_or_default();
-        let ours: HashSet<_> =
-            list(&keep_nothing).iter().filter(|e| calls_tools(e)).filter_map(|e| Some(e["model_id"].as_str()?.to_string())).collect();
+        let (all, private) = (self.get("models")?, self.settings.data == Data::KeepNothing);
+        let list = if private { self.get(KEEP_NOTHING)? } else { Value::Null };
+        let mut ours: HashMap<&str, Vec<&Value>> = HashMap::new();
+        for e in items(&list).filter(|e| self.allows(e) && calls_tools(e)) {
+            ours.entry(e["model_id"].as_str().unwrap_or_default()).or_default().push(e);
+        }
         let offer = |m: &Value| {
-            let id = m["id"].as_str().filter(|id| ours.contains(*id) && is_model(id))?;
-            let size = m["context_length"].as_u64().map(|n| format!("{n} tokens of context"));
-            let about: Vec<_> = [size, price(&m["pricing"])].into_iter().flatten().collect();
-            // The context isn't offered as such: what counts is what's found out for the card.
+            let id = m["id"].as_str().filter(|id| is_model(id))?;
+            let (context, kept) = if private {
+                let ours = ours.get(id)?;
+                (smallest(ours.iter().copied()), ours.iter().all(|e| e["safety_retention"] == true))
+            } else {
+                // There's no list that says who runs each of these. It's looked up once one is chosen.
+                (calls_tools(m).then(|| m["context_length"].as_u64())?, false)
+            };
+            let kept = kept.then(|| "may be kept to look for abuse".to_string());
+            let about = [context.map(|n| format!("{n} tokens of context")), price(&m["pricing"]), kept];
+            // The context isn't offered as such, because the owner didn't choose it.
             Some(ModelOffer {
                 model: Some(id.into()),
                 name: m["name"].as_str().unwrap_or(id).into(),
-                about: about.join(", "),
+                about: about.into_iter().flatten().collect::<Vec<_>>().join(", "),
                 ..ModelOffer::default()
             })
         };
-        let offers: Vec<_> = list(&all).iter().filter_map(offer).collect();
-        if offers.is_empty() { Err("OpenRouter didn't say which models it has".into()) } else { Ok(offers) }
+        let offers: Vec<_> = items(&all).filter_map(offer).collect();
+        if !offers.is_empty() {
+            return Ok(offers);
+        }
+        let known = items(&all).next().is_some();
+        Err(if known { "the providers you allow have no model that can work here" } else { "OpenRouter didn't say which models it has" }
+            .into())
+    }
+
+    /// Whether the owner's choice of providers allows this one. A name also stands for everything below it, as at OpenRouter.
+    fn allows(&self, endpoint: &Value) -> bool {
+        let (tag, chosen) = (endpoint["tag"].as_str().unwrap_or_default(), &self.settings.providers);
+        let is = |p: &String| tag.strip_prefix(p.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+        chosen.is_empty() || chosen.iter().any(is)
     }
 
     /// Whether OpenRouter takes the key. Also says what's left of the key's limit, if it has one.
     pub fn check(&self) -> Result<String, String> {
-        let key = self.get("key")?;
-        Ok(key["limit_remaining"].as_f64().map_or("ok".into(), |left| format!("ok, ${left:.2} left of your key's limit")))
+        match self.get("key")?["limit_remaining"].as_f64() {
+            None => Ok("ok".into()),
+            Some(left) if left > 0.0 => Ok(format!("ok, ${left:.2} left of your key's limit")),
+            Some(_) => Err("your key's limit at OpenRouter is used up".into()),
+        }
     }
 
     /// Ask for something small. Returns its `data`.
@@ -126,12 +149,17 @@ impl<'a> OpenRouter<'a> {
         command.args(["-q", "--config"]).arg(self.key);
         command.args(["--silent", "--show-error", "--no-buffer", "--include", "--suppress-connect-headers"]);
         command.args(["--proto", "=https", "--connect-timeout", "10"]).arg(format!("{API}/{what}"));
+        ends_with_us(&mut command);
         command
     }
 
     fn body(&self, ask: &Ask) -> Value {
-        // Whatever the owner chooses: only providers that don't learn from it, and that OpenRouter counts as keeping nothing.
-        let mut provider = json!({"data_collection": "deny", "zdr": true});
+        // The owner's account at OpenRouter can be stricter than this, and then that counts.
+        let mut provider = match self.settings.data {
+            Data::KeepNothing => json!({"data_collection": "deny", "zdr": true}),
+            Data::MayKeep => json!({"data_collection": "deny"}),
+            Data::MayTrain => json!({"data_collection": "allow"}),
+        };
         if !self.settings.providers.is_empty() {
             provider["only"] = json!(self.settings.providers);
         }
@@ -158,7 +186,7 @@ impl Model for OpenRouter<'_> {
         command.args(["--speed-limit", "1", "--speed-time", SILENCE]);
         command.args(["--header", "Content-Type: application/json", "--header", "Expect:", "--data-binary", "@-"]);
         let done = Reply::to(command, self.body(ask).to_string().into_bytes(), stop).and_then(|mut reply| match reply.status {
-            200 => read_answer(&mut reply.from, piece),
+            200 => reply.read(piece),
             status => Err(refused(status, &reply.rest())),
         });
         // Stopping ends curl, which looks like any other failure from in there.
@@ -183,14 +211,27 @@ fn is_model(name: &str) -> bool {
     name.split_once('/').is_some_and(|(who, model)| part(who) && part(model))
 }
 
+fn items(list: &Value) -> impl Iterator<Item = &Value> {
+    list.as_array().into_iter().flatten()
+}
+
 fn calls_tools(endpoint: &Value) -> bool {
-    endpoint["supported_parameters"].as_array().is_some_and(|all| all.iter().any(|p| p == "tools"))
+    items(&endpoint["supported_parameters"]).any(|p| p == "tools")
+}
+
+/// Any of them may get the next question, so what the smallest one can take is what counts.
+fn smallest<'a>(endpoints: impl IntoIterator<Item = &'a Value>) -> Option<u64> {
+    endpoints.into_iter().filter_map(|e| e["context_length"].as_u64()).filter(|n| *n > 0).min()
 }
 
 /// What a model costs. OpenRouter gives dollars for one token, as text.
 fn price(pricing: &Value) -> Option<String> {
-    let million = |what: &str| pricing[what].as_str()?.parse::<f64>().ok().filter(|p| *p >= 0.0).map(|p| p * 1e6);
-    Some(format!("${:.2} in and ${:.2} out for a million tokens", million("prompt")?, million("completion")?))
+    let million = |what: &str| {
+        let price = pricing[what].as_str()?.parse::<f64>().ok().filter(|p| p.is_finite() && *p >= 0.0)? * 1e6;
+        // Something that costs money must not look free.
+        Some(if price > 0.0 && price < 0.01 { "under $0.01".into() } else { format!("${price:.2}") })
+    };
+    Some(format!("{} in and {} out for a million tokens", million("prompt")?, million("completion")?))
 }
 
 fn about_a_limit(body: &[u8]) -> bool {
@@ -215,7 +256,8 @@ struct Reply {
     from: BufReader<ChildStdout>,
     /// Ends it when the owner stops the agent, for as long as the answer is still coming.
     _hook: Hook,
-    _curl: Curl,
+    curl: Curl,
+    errors: JoinHandle<String>,
 }
 
 impl Reply {
@@ -234,8 +276,24 @@ impl Reply {
         let hook = stop.on_stop(move || end(&ends));
         let mut from = BufReader::new(stdout.ok_or(Error::Off("curl has no output".into()))?);
         match status(&mut from) {
-            Some(status) => Ok(Reply { status, from, _hook: hook, _curl: curl }),
-            None => Err(Error::Off(why(curl, errors))),
+            Some(status) => Ok(Reply { status, from, _hook: hook, curl, errors }),
+            None => Err(Error::Off(why(curl, errors).unwrap_or("curl ended without an answer".into()))),
+        }
+    }
+
+    /// The answer, as it comes.
+    fn read(mut self, piece: &mut dyn FnMut(Piece)) -> Result<Answer, Error> {
+        // It can still fail after it said 200. Then this is all there is, instead of a stream.
+        if self.from.fill_buf().is_ok_and(|start| start.starts_with(b"{")) {
+            let body = self.rest();
+            let error = json::from_slice::<Value>(&body).unwrap_or_default();
+            let status = error["error"]["code"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| (400..600).contains(n));
+            return Err(refused(status.unwrap_or(500), &body));
+        }
+        match read_answer(&mut self.from, piece) {
+            // If it was the connection, curl knows more about it.
+            Err(Error::CutOff(cut)) => Err(Error::CutOff(why(self.curl, self.errors).unwrap_or(cut))),
+            done => done,
         }
     }
 
@@ -277,12 +335,12 @@ impl Drop for Curl {
     }
 }
 
-/// What `curl` says about why it failed.
-fn why(curl: Curl, errors: JoinHandle<String>) -> String {
+/// What `curl` says about why it failed, if it does. After that come only hints about its options.
+fn why(curl: Curl, errors: JoinHandle<String>) -> Option<String> {
     drop(curl);
-    let said = errors.join().unwrap_or_default();
-    let said = said.lines().last().unwrap_or_default().trim();
-    if said.is_empty() { "curl ended without an answer".into() } else { said.trim_start_matches("curl: ").into() }
+    let said = wait_a_little(errors);
+    let said = said.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(said.trim_start_matches("curl: ").into())
 }
 
 #[cfg(test)]
@@ -322,9 +380,16 @@ mod tests {
     fn a_price_is_for_a_million_tokens() {
         assert_eq!(price(&json!({"prompt": "0.0000003", "completion": "0"})).unwrap(), "$0.30 in and $0.00 out for a million tokens");
         // The first is how OpenRouter says that it depends.
-        for unknown in [json!({"prompt": "-1", "completion": "-1"}), json!({"prompt": "0.1"}), json!(null)] {
+        for unknown in [
+            json!({"prompt": "-1", "completion": "-1"}),
+            json!({"prompt": "0.1"}),
+            json!({"prompt": "inf", "completion": "0"}),
+            json!(null),
+        ] {
             assert_eq!(price(&unknown), None);
         }
+        let cheap = price(&json!({"prompt": "0.000000004", "completion": "0.00000001"})).unwrap();
+        assert_eq!(cheap, "under $0.01 in and $0.01 out for a million tokens", "it isn't free");
     }
 
     #[test]

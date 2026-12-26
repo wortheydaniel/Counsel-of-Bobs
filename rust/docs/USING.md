@@ -95,7 +95,7 @@ Press `w` on a card for the models it can have, and Enter to swap. The agents ar
 - **Default** is what the agent itself is set to.
 - A limit set with `--max-tokens` stays, but becomes at most half of the new model's context.
 - A new model of your own starts without `--vision`, because not every model can look at images.
-- At OpenRouter, a new model's context and vision are looked up again. `--effort` and `--providers` stay.
+- At OpenRouter, a new model's context and vision are looked up again. `--effort`, `--providers` and what they [may do with your work](#who-gets-your-work) stay.
 
 From the command line, `bobs model claude` lists them and `bobs model claude haiku` swaps.
 
@@ -112,9 +112,30 @@ bobs card add openrouter careful --model qwen/qwen3.5-122b --effort high --provi
 - **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read, and never in a chat, a card or a project. Models in bobs' sandbox can't see it, and Antigravity isn't allowed to read it. Claude Code and Codex can read what you can, so bobs can't keep it from them.
 - **What a model can take,** its context and whether it sees images, comes from OpenRouter. If its providers differ, the smallest context counts. `--context` sets something else.
 - **Long answers** aren't limited. bobs [watches them](#when-a-model-gets-stuck), as for your own models. `--max-tokens` sets a limit instead.
-- **Privacy.** Only providers that OpenRouter counts as keeping nothing, and that don't train on it, get the work. So not every model works here. `--providers` narrows that down to the ones you name, as OpenRouter writes them. A name such as `fireworks` includes all of its variants. If no provider is left, bobs says so instead of using another.
-- **One exception to that:** some of those providers do keep what breaks their rules on safety. To leave them out too, choose "ZDR only" in your [privacy settings at OpenRouter](https://openrouter.ai/settings/privacy). bobs can't do that for you.
-- **Costs.** bobs doesn't limit what you spend. Set a limit for the key at OpenRouter. At every step, a model gets the whole chat again, and some have room for a million tokens. With `--context 128000`, bobs shortens long chats earlier. `bobs doctor` checks the key and says how much of that limit is left.
+- **Costs.** bobs doesn't limit what you spend. Set a limit for the key at OpenRouter. At every step, a model gets the whole chat again, and some have room for a million tokens. With `--context 128000`, bobs shortens long chats earlier. If the line breaks in the middle of an answer, it's asked again, twice at most. `bobs doctor` checks the key and says how much of its limit is left.
+- **Going back to an older bobs:** remove these cards first. One that doesn't know them can't read your cards, and doesn't start.
+
+#### Who gets your work
+
+That's everything the model gets to see: your messages, the files it opens, the project's memory and what you said [about yourself](#about-you).
+
+| | Providers may keep it | and train on it |
+|---|---|---|
+| without an option, or `--keep-nothing` | no | no |
+| `--may-keep` | yes | no |
+| `--may-train` | yes | yes |
+
+Some models only run at providers that keep what they're sent. If you pick one, bobs says so, and it's your choice:
+
+```sh
+bobs card add openrouter opus --model anthropic/claude-opus-5.6 --may-keep    # on the board: "openrouter anthropic/claude-opus-5.6 --may-keep"
+bobs model opus qwen/qwen3.5-122b --keep-nothing                              # take it back, with a model that works without it
+```
+
+- It counts for this card only, and shows behind its model everywhere. It stays when you swap the model.
+- bobs passes your choice on, and goes by what OpenRouter says about its providers. Your privacy settings there count too, if they're stricter.
+- **Not quite nothing:** some providers that count as keeping nothing may still keep your work for a while, any of it, to look for abuse. OpenRouter calls that Safety Retention, and allows it unless you choose "ZDR only" in your [privacy settings](https://openrouter.ai/settings/privacy) there. bobs can't do that for you. Then some models, such as most of Google's, no longer work without `--may-keep`.
+- **`--providers`** narrows it down further, to the ones you name, as OpenRouter writes them. A name such as `fireworks` includes all of its variants. If no provider is left, bobs says so instead of using another.
 
 ## Roles and priority
 
@@ -127,7 +148,7 @@ Press `e` on a card. Space ticks a role, Left/Right or digits set the priority, 
 | researcher | finds things out | no |
 | reviewer | checks work | no |
 
-Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, Claude Code, Codex and Antigravity at 50.
+Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, all others at 50.
 
 If you take the lead role off a card without giving it to another, nobody does the work you ask for in Everyone until you choose a new lead (`l`).
 

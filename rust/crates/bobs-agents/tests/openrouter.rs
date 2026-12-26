@@ -3,7 +3,7 @@
 use bobs_agents::{OpenRouter, key_file};
 use bobs_models::{Answer, Ask, Error, Message, Model, Piece};
 use bobs_proto::json::{self, Value, json};
-use bobs_proto::{ModelOffer, OpenRouter as Settings, Stop};
+use bobs_proto::{Data, ModelOffer, OpenRouter as Settings, Stop};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -130,6 +130,11 @@ fn only_providers_that_keep_nothing_get_the_work() {
     assert_eq!(provider(&f), json!({"data_collection": "deny", "zdr": true}));
     f.settings.providers = vec!["acme/us".into()];
     assert_eq!(provider(&f), json!({"data_collection": "deny", "zdr": true, "only": ["acme/us"]}));
+    // Unless the owner says otherwise.
+    f.settings.data = Data::MayKeep;
+    assert_eq!(provider(&f), json!({"data_collection": "deny", "only": ["acme/us"]}));
+    f.settings.data = Data::MayTrain;
+    assert_eq!(provider(&f), json!({"data_collection": "allow", "only": ["acme/us"]}));
 }
 
 #[test]
@@ -163,30 +168,39 @@ fn stopping_ends_curl_at_once() {
     }
 }
 
-const MODEL: &str = r#"{"data":{"id":"acme/llama-9b","architecture":{"input_modalities":["text","image"]},"endpoints":[]}}"#;
-/// Who keeps nothing, for all models. One can't call tools. `keeper`, which also runs llama, isn't here.
+const MODEL: &str = r#"{"data":{"id":"acme/llama-9b","architecture":{"input_modalities":["text","image"]},"endpoints":[
+{"tag":"acme/us","context_length":200000,"supported_parameters":["tools"]},
+{"tag":"keeper","context_length":64000,"supported_parameters":["tools"]}]}}"#;
+/// Only `keeper` runs this one.
+const KEPT: &str = r#"{"data":{"architecture":{"input_modalities":["text"]},"endpoints":[
+{"tag":"keeper/us","context_length":32000,"supported_parameters":["tools"]}]}}"#;
+/// Who keeps nothing, for all models. One can't call tools. `keeper` isn't here.
 const KEEP_NOTHING: &str = r#"{"data":[
 {"model_id":"acme/llama-9b","tag":"acme/us","context_length":200000,"supported_parameters":["tools"]},
 {"model_id":"acme/llama-9b","tag":"acme/eu/fast","context_length":100000,"supported_parameters":["tools","seed"]},
 {"model_id":"acme/llama-9b","tag":"other","context_length":9000,"supported_parameters":["seed"]},
-{"model_id":"acme/tiny","tag":"acme/us","context_length":8000,"supported_parameters":["tools"]},
+{"model_id":"acme/tiny","tag":"other","context_length":8000,"supported_parameters":["tools"],"safety_retention":true},
 {"model_id":"acme/old","tag":"acme/us","context_length":4000,"supported_parameters":[]}]}"#;
 const MODELS: &str = r#"{"data":[
 {"id":"acme/llama-9b","name":"Acme: Llama 9B","context_length":200000,"pricing":{"prompt":"0.0000003","completion":"0.0000012"}},
 {"id":"acme/old","name":"no tools","context_length":4000,"pricing":{}},
-{"id":"acme/keeps","name":"keeps it all","context_length":4000,"pricing":{}},
+{"id":"acme/keeps","name":"keeps it all","context_length":32000,"pricing":{},"supported_parameters":["tools"]},
 {"id":"acme/tiny","context_length":8000}]}"#;
 
 /// OpenRouter's lists. Each question about them is added to `asked`.
 fn lists() -> Fixture {
-    let answer = |body| http("200", body);
-    Fixture::new(&format!(
-        "grep https: args >> asked\ncase \"$*\" in\n*/endpoints/zdr*)\n{}\n;;\n*/llama-9b/endpoints*)\n{}\n;;\n*/v1/models\\ *)\n{}\n;;\n*)\n{}\n;;\nesac",
-        answer(KEEP_NOTHING),
-        answer(MODEL),
-        answer(MODELS),
-        http("404", r#"{"error":{"message":"Not Found","code":404}}"#)
-    ))
+    let mut script = "grep https: args >> asked\ncase \"$*\" in\n".to_string();
+    let lists = [
+        ("endpoints/zdr", KEEP_NOTHING),
+        ("models/acme/llama-9b/endpoints", MODEL),
+        ("models/acme/keeps/endpoints", KEPT),
+        ("models", MODELS),
+    ];
+    for (what, body) in lists {
+        script += &format!("*/v1/{what}\\ *)\n{}\n;;\n", http("200", body));
+    }
+    script += &format!("*)\n{}\n;;\nesac", http("404", r#"{"error":{"message":"Not Found","code":404}}"#));
+    Fixture::new(&script)
 }
 
 #[test]
@@ -209,32 +223,59 @@ fn what_the_owner_leaves_open_is_filled_in() {
 fn a_model_that_cant_get_the_work_is_refused_at_once() {
     let mut f = lists();
     let why = |f: &Fixture| f.with(|o| o.complete()).unwrap_err();
+    let kept = "If they may keep it, add --may-keep";
     // The last one runs it, but keeps what it's sent.
-    for (provider, want) in [("ac", "none of the providers"), ("other", "can't call tools"), ("keeper", "none of the providers")] {
+    for (provider, want, says) in
+        [("ac", "none of the providers", false), ("other", "can't call tools", false), ("keeper", "none of the providers", true)]
+    {
         f.settings.providers = vec![provider.into()];
-        assert!(why(&f).contains(want), "{provider}: {}", why(&f));
+        assert!(why(&f).contains(want) && why(&f).contains(kept) == says, "{provider}: {}", why(&f));
     }
     f.settings = Settings { model: "acme/nope".into(), program: f.settings.program.clone(), ..Settings::default() };
     assert_eq!(why(&f), "OpenRouter has no model called acme/nope");
-    let mut f = Fixture::new(&http("200", r#"{"data":[]}"#));
     f.settings.model = "acme/keeps".into();
-    assert!(why(&f).contains("no provider runs acme/keeps without keeping"), "{}", why(&f));
+    assert_eq!(why(&f), format!("no provider runs acme/keeps without keeping what it's sent. {kept}"));
+}
+
+#[test]
+fn the_owner_can_let_providers_keep_the_work_or_train_on_it() {
+    let mut f = lists();
+    f.settings.model = "acme/keeps".into();
+    f.settings.data = Data::MayKeep;
+    let done = f.with(|o| o.complete()).unwrap();
+    assert_eq!((done.context, done.vision, done.data), (32_000, false, Data::MayKeep));
+    f.settings.providers = vec!["acme".into()];
+    assert_eq!(f.with(|o| o.complete()).unwrap_err(), "none of the providers you allow runs acme/keeps");
+    // Now the smallest of all of them counts, not only of those that keep nothing.
+    f.settings =
+        Settings { model: "acme/llama-9b".into(), data: Data::MayTrain, program: f.settings.program.clone(), ..Settings::default() };
+    assert_eq!(f.with(|o| o.complete()).unwrap().context, 64_000);
+    let models: Vec<_> = f.with(|o| o.models()).unwrap().into_iter().filter_map(|o| o.model).collect();
+    assert_eq!(models, ["acme/keeps"], "the others don't say that they can call tools");
 }
 
 #[test]
 fn only_models_that_can_get_the_work_are_offered() {
-    let f = lists();
+    let mut f = lists();
     let offers = f.with(|o| o.models()).unwrap();
-    let about = "200000 tokens of context, $0.30 in and $1.20 out for a million tokens";
+    // The context is the one that the card would get.
+    let about = "100000 tokens of context, $0.30 in and $1.20 out for a million tokens";
     let offer = |model: &str, name: &str, about: &str| ModelOffer {
         model: Some(model.into()),
         name: name.into(),
         about: about.into(),
         ..ModelOffer::default()
     };
-    let want = [offer("acme/llama-9b", "Acme: Llama 9B", about), offer("acme/tiny", "acme/tiny", "8000 tokens of context")];
+    let tiny = "8000 tokens of context, may be kept to look for abuse";
+    let want = [offer("acme/llama-9b", "Acme: Llama 9B", about), offer("acme/tiny", "acme/tiny", tiny)];
     assert_eq!(offers, want);
     assert_eq!(f.file("asked").lines().count(), 2, "it doesn't ask about each model");
+    // And only those that a provider runs which the owner allows.
+    f.settings.providers = vec!["acme/us".into()];
+    let offers = f.with(|o| o.models()).unwrap();
+    assert_eq!(offers.iter().filter_map(|o| o.model.as_deref()).collect::<Vec<_>>(), ["acme/llama-9b"]);
+    f.settings.providers = vec!["nobody".into()];
+    assert_eq!(f.with(|o| o.models()).unwrap_err(), "the providers you allow have no model that can work here");
 }
 
 #[test]
@@ -243,6 +284,9 @@ fn a_check_says_what_is_left() {
     assert_eq!(check(r#"{"data":{"limit_remaining":9.947}}"#).unwrap(), "ok, $9.95 left of your key's limit");
     assert_eq!(check(r#"{"data":{"limit_remaining":null}}"#).unwrap(), "ok");
     assert!(check("<html>").unwrap_err().contains("isn't JSON"));
+    for left in ["0", "-0.01"] {
+        assert!(check(&format!(r#"{{"data":{{"limit_remaining":{left}}}}}"#)).unwrap_err().contains("used up"));
+    }
 }
 
 #[test]
@@ -254,4 +298,67 @@ fn it_needs_a_key_and_a_model() {
     f.settings.model = "acme/llama-9b".into();
     fs::remove_file(f.top.join("key")).unwrap();
     assert!(new(&f).contains("bobs key openrouter"));
+}
+
+#[test]
+fn an_error_instead_of_a_stream_keeps_its_meaning() {
+    let error = |code: &str| {
+        let body = format!(r#"{{"error":{{"message":"why"{code}}}}}"#);
+        Fixture::new(&http("200", &body)).answer(&json!([])).0.unwrap_err()
+    };
+    assert_eq!(error(r#","code":402"#), Error::Quota("why".into()));
+    assert_eq!(error(r#","code":502"#), Error::Off("why".into()));
+    assert_eq!(error(""), Error::Off("why".into()));
+}
+
+#[test]
+fn what_curl_says_about_a_broken_line_is_kept() {
+    let half = r#"printf 'HTTP/2 200 \r\n\r\ndata: {"choices":[{"delta":{"content":"half"}}]}\n\n'
+echo 'curl: (28) Operation too slow' >&2; exit 28"#;
+    let (answer, said) = Fixture::new(half).answer(&json!([]));
+    assert_eq!((answer.unwrap_err(), said.as_str()), (Error::CutOff("(28) Operation too slow".into()), "half"));
+    // An old one, which prints more after the reason.
+    let old = "echo 'curl: option --suppress-connect-headers: is unknown' >&2\necho \"curl: try 'curl --help'\" >&2; exit 2";
+    let why = Fixture::new(old).answer(&json!([])).0.unwrap_err();
+    assert_eq!(why, Error::Off("option --suppress-connect-headers: is unknown".into()));
+    // Something it left running keeps its error output open.
+    let start = Instant::now();
+    assert!(matches!(Fixture::new("sleep 20 >/dev/null & exit 1").answer(&json!([])).0, Err(Error::Off(_))));
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn an_error_after_the_200_is_cut_off_with_its_message() {
+    let middle = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half\"},\"finish_reason\":null}]}\n\n\
+                  data: {\"error\":{\"code\":429,\"message\":\"Rate limit exceeded\"},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n";
+    let (answer, said) = Fixture::new(&http("200", middle)).answer(&json!([]));
+    assert_eq!(said, "half");
+    assert_eq!(answer.unwrap_err(), Error::CutOff("Rate limit exceeded".into()));
+}
+
+#[test]
+fn a_stream_of_only_comments_is_cut_off() {
+    let why =
+        Fixture::new(&http("200", ": OPENROUTER PROCESSING\n\n: OPENROUTER PROCESSING\n\n: OPENROUTER PROCESSING")).answer(&json!([]));
+    assert_eq!(why.1, "");
+    assert!(matches!(why.0, Err(Error::CutOff(_))), "{:?}", why.0);
+}
+
+#[test]
+fn a_continue_before_the_answer_is_not_taken_for_the_answer() {
+    let script =
+        format!("printf 'HTTP/1.1 100 Continue\\r\\n\\r\\nHTTP/1.1 200 OK\\r\\ncontent-type: x\\r\\n\\r\\n'\ncat <<'X'\n{STREAM}\nX");
+    let (answer, _) = Fixture::new(&script).answer(&json!([]));
+    assert_eq!(answer.unwrap().calls.len(), 1);
+}
+
+#[test]
+fn a_header_longer_than_the_read_limit_doesnt_lose_the_answer() {
+    let script = r#"printf 'HTTP/2 200 \r\nx-pad: '
+head -c 200000 /dev/zero | tr '\0' 'a'
+printf '\r\n\r\n'
+printf 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\ndata: [DONE]\n'
+"#;
+    let (answer, said) = Fixture::new(script).answer(&json!([]));
+    assert_eq!((answer.unwrap().text.as_str(), said.as_str()), ("ok", "ok"));
 }

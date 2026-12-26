@@ -4,7 +4,7 @@ use crate::keys::Key;
 use crate::model::tests::{asked, ended, event, text, tool};
 use crate::system::Gpu;
 use bobs_proto::{
-    Card, CardState, EndState, Job, JobState, MemoryChange, MemoryEntry, MemoryKind, ModelOffer, ModelServer, Offered, OpenRouter,
+    Card, CardState, Data, EndState, Job, JobState, MemoryChange, MemoryEntry, MemoryKind, ModelOffer, ModelServer, Offered, OpenRouter,
     Overview, Project, Reply, Request, Running, Seat, SkillFile, SkillInfo, SkillOffer, Step, StepKind, StepState, Subscription, What,
 };
 
@@ -262,6 +262,16 @@ fn a_model_at_openrouter_is_added_by_its_name() {
     let CardKind::OpenRouter(settings) = &card.kind else { panic!("{card:?}") };
     // The daemon fills in the rest, because only it knows where the key is.
     assert_eq!((card.name.as_str(), settings.model.as_str(), settings.context), ("llama", "acme/llama-9b", 0));
+    assert_eq!(settings.data, Data::KeepNothing);
+    // If it's refused, what was typed is there again, so that only the missing part has to be added.
+    let [Do::Ask(_, purpose)] = &todo[..] else { panic!("{todo:?}") };
+    app.on(Msg::Answer(purpose.clone(), Err("If they may keep it, add --may-keep".into())));
+    let text = shown(&mut app);
+    assert!(text.contains("add --may-keep") && text.contains("❯ openrouter acme/llama-9b"), "{text}");
+    assert_eq!(keys(&mut app, "sure\n"), []);
+    app.on(Msg::Key(Key::Paste("openrouter acme/llama-9b --may-keep 32.000".into())));
+    let todo = keys(&mut app, "\n");
+    assert!(matches!(&adds(&todo).kind, CardKind::OpenRouter(s) if s.data == Data::MayKeep && s.context == 32_000));
 }
 
 #[test]
@@ -756,6 +766,13 @@ fn a_card_at_openrouter_can_get_another_model() {
     // The daemon finds out what it can take.
     assert!(matches!(kind, CardKind::OpenRouter(s) if s.model == "acme/tiny" && s.context == 0));
     assert_eq!(done, "claude now runs on acme/tiny.");
+    // What providers may do is typed after the model.
+    keys(&mut app, "w");
+    app.on(Msg::Answer(Purpose::Offers("claude".into()), Err("off".into())));
+    let todo = keys(&mut app, "\nacme/keeps --may-keep\n");
+    let (_, kind, done) = changes(&todo);
+    assert!(matches!(kind, CardKind::OpenRouter(s) if s.model == "acme/keeps" && s.data == Data::MayKeep));
+    assert_eq!(done, "claude now runs on acme/keeps (may keep your work).");
 }
 
 #[test]
@@ -798,4 +815,61 @@ fn a_model_server_card_can_move_to_another_server() {
     assert_eq!(app.on(Msg::Answer(purpose.clone(), Ok(Reply::Models { models }))), []);
     let todo = keys(&mut app, "\n");
     assert!(matches!(changes(&todo).1, CardKind::ModelServer(s) if s.model == "a" && s.url == *url));
+}
+
+#[test]
+fn a_long_list_of_openrouter_models_keeps_the_last_row_reachable() {
+    let mut app = open(80, 14, &[]);
+    let mut all = overview();
+    let settings = OpenRouter { model: "acme/start".into(), context: 9_000, ..OpenRouter::default() };
+    all.cards.iter_mut().find(|c| c.card.name == "claude").unwrap().card.kind = CardKind::OpenRouter(Box::new(settings));
+    app.on(Msg::Overview(all));
+    app.on(Msg::Key(Key::Down));
+    keys(&mut app, "w");
+    let offers: Vec<ModelOffer> = (0..220)
+        .map(|i| ModelOffer {
+            model: Some(format!("acme/m{i}")),
+            name: format!("A very long model name that goes on and on, number {i}"),
+            about: "64000 tokens of context, $0.30 in and $0.00 out for a million tokens".into(),
+            ..ModelOffer::default()
+        })
+        .collect();
+    app.on(Msg::Answer(Purpose::Offers("claude".into()), Ok(Reply::CardModels { offers })));
+    let text = shown(&mut app);
+    assert!(text.contains("Which model should claude run on?"), "{text}");
+    assert!(text.contains("number 0"), "{text}");
+    // The window follows the cursor to the end of a list longer than the screen.
+    app.on(Msg::Key(Key::End));
+    let text = shown(&mut app);
+    assert!(text.contains("number 219") && text.contains("Type a model's name"), "{text}");
+    // The last row is the one for a name that isn't listed, and it asks for a model's name.
+    assert!(keys(&mut app, "\n").is_empty());
+    let text = shown(&mut app);
+    assert!(text.contains("model's name"), "{text}");
+    let todo = keys(&mut app, "acme/new\n");
+    let (card, kind, done) = changes(&todo);
+    assert!(matches!(kind, CardKind::OpenRouter(s) if s.model == "acme/new" && s.context == 0), "{kind:?}");
+    assert_eq!((card, done), ("claude", "claude now runs on acme/new."));
+}
+
+#[test]
+fn the_empty_board_names_the_kinds_of_card_it_can_have() {
+    let mut app = app(120, 30);
+    app.overview.cards.clear();
+    let _ = keys(&mut app, "\n"); // open the project
+    app.on(Msg::Key(Key::Esc)); // close the picker that opens by itself
+    let text = shown(&mut app);
+    assert!(text.contains("No cards yet."), "{text}");
+    assert!(text.contains("OpenRouter"), "the board's own words list the kinds of card and leave OpenRouter out:\n{text}");
+}
+
+#[test]
+fn the_add_picker_says_how_to_add_a_card_at_openrouter() {
+    let mut app = app(120, 30);
+    let _ = keys(&mut app, "\n"); // open the project
+    let _ = keys(&mut app, "a"); // add cards
+    let text = shown(&mut app);
+    assert!(text.contains("Type or paste a server's address"), "{text}");
+    // The one row you have to use to add an OpenRouter card (USING.md: "press a, last row, ...") never says so.
+    assert!(text.contains("or openrouter and a model"), "the only row that adds an OpenRouter card never mentions it:\n{text}");
 }

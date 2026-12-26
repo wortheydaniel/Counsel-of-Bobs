@@ -1,8 +1,8 @@
 //! Giving a card another model.
 
-use crate::app::{App, Do, Prompt, Purpose, Typing, address};
+use crate::app::{App, Do, Prompt, Purpose, Typing, address, at_openrouter};
 use crate::keys::Key;
-use bobs_proto::{CardKind, ModelOffer, ModelServer, Offered, Request};
+use bobs_proto::{CardKind, Data, ModelOffer, ModelServer, Offered, Request};
 
 /// Choosing a card's model.
 pub struct Swap {
@@ -118,7 +118,7 @@ impl App {
         self.swap = None;
         let name = match &new {
             CardKind::ModelServer(ModelServer { model, .. }) => model.clone(),
-            CardKind::OpenRouter(s) => s.model.clone(),
+            CardKind::OpenRouter(s) => format!("{}{}", s.model, s.data.about()),
             CardKind::ClaudeCode(s) | CardKind::Codex(s) | CardKind::Antigravity(s) => {
                 s.model.clone().unwrap_or("its own default model".into())
             }
@@ -132,12 +132,33 @@ impl App {
         {
             done += &format!(" If it can look at images: bobs model {card} {name} --vision");
         }
+        if matches!(new, CardKind::OpenRouter(_)) {
+            self.say("Asking OpenRouter about that model...", true);
+        }
         vec![Do::Ask(Request::ChangeCard { card, kind: new }, Purpose::Tell(done))]
+    }
+
+    fn swap_openrouter(&mut self, card: String, old: &CardKind, new: Result<CardKind, String>, data: Option<Data>) -> Vec<Do> {
+        let Ok(CardKind::OpenRouter(mut settings)) = new else { return Vec::new() };
+        settings.data = data.unwrap_or(settings.data);
+        self.swap_kind(card, old, CardKind::OpenRouter(settings))
     }
 
     /// The name of a model, or for a model server: its address, and maybe the model and its context size.
     pub fn typed_model(&mut self, what: Typing, text: &str) -> Vec<Do> {
         let Some((card, kind)) = self.swapping() else { return Vec::new() };
+        if let CardKind::OpenRouter(_) = &kind {
+            return match at_openrouter(text) {
+                Ok((model, context, data)) => {
+                    let new = kind.with_model(&ModelOffer { model: Some(model), context, ..ModelOffer::default() });
+                    self.swap_openrouter(card, &kind, new, data)
+                }
+                Err(why) => {
+                    self.say(why, false);
+                    Vec::new()
+                }
+            };
+        }
         let mut words = text.split_whitespace();
         let (first, model) = (words.next().unwrap_or_default(), words.next().map(String::from));
         if !matches!(kind, CardKind::ModelServer(_)) {
