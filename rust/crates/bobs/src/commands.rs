@@ -103,7 +103,8 @@ pub fn run(arguments: &[String]) -> Done {
         ("cards", None) => {
             for c in overview(&Client::start(paths)?)?.cards {
                 let place = if let CardKind::ModelServer(s) = &c.card.kind {
-                    format!(" at {}, {} tokens of context", s.url, s.context)
+                    let limit = s.max_tokens.map_or(String::new(), |most| format!(", answers cut off at {most}"));
+                    format!(" at {}, {} tokens of context{limit}", s.url, s.context)
                 } else {
                     String::new()
                 };

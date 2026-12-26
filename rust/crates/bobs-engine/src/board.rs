@@ -684,8 +684,11 @@ fn check_kind(kind: &CardKind) -> Result<(), String> {
     match kind {
         CardKind::ModelServer(server) => {
             OpenAiServer::new(server).map_err(|e| e.to_string())?;
+            if server.context == 0 {
+                return Err("the context must be above 0".into());
+            }
             if server.max_tokens.is_some_and(|most| most == 0 || most > server.context / 2) {
-                return Err("max_tokens must be above 0 and at most half of the context".into());
+                return Err("the limit on answers (max-tokens) must be above 0 and at most half of the context".into());
             }
         }
         CardKind::ClaudeCode(s) => drop(find("claude", s.program.as_deref())?),
@@ -722,4 +725,24 @@ fn check_name(name: &str) -> Result<(), String> {
         return Ok(());
     }
     Err("a name must be 1-32 lowercase letters, digits, - or _, and start with a letter".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bobs_proto::ModelServer;
+
+    #[test]
+    fn a_card_needs_a_context_and_a_limit_that_fits_or_none() {
+        let check = |context, max_tokens| {
+            let url = "http://127.0.0.1:1/v1".into();
+            check_kind(&CardKind::ModelServer(ModelServer { url, model: "m".into(), context, vision: false, max_tokens }))
+        };
+        for (context, limit) in [(32_768, None), (32_768, Some(16_384)), (4_096, None)] {
+            assert_eq!(check(context, limit), Ok(()));
+        }
+        for (context, limit) in [(0, None), (0, Some(0)), (32_768, Some(0)), (32_768, Some(16_385))] {
+            assert!(check(context, limit).is_err(), "{context} {limit:?}");
+        }
+    }
 }

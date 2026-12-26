@@ -653,4 +653,21 @@ mod tests {
         assert_eq!((server.max_tokens, server.vision), (None, false));
         assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
     }
+
+    #[test]
+    fn a_limit_stays_with_its_card_and_none_stays_none() {
+        // What the versions before this one wrote.
+        let text = r#"{"name":"qwen","kind":"model_server","url":"http://x/v1","model":"q","context":131072,"max_tokens":8000}"#;
+        let old: Card = json::from_str(text).unwrap();
+        let limit = |kind: &CardKind, context| {
+            let offer = ModelOffer { model: Some("other".into()), context: Some(context), ..ModelOffer::default() };
+            let CardKind::ModelServer(new) = kind.with_model(&offer).unwrap() else { panic!() };
+            new.max_tokens
+        };
+        assert_eq!((limit(&old.kind, 32_768), limit(&old.kind, 8_192)), (Some(8_000), Some(4_096)));
+        let new = ModelServer::choose("http://x/v1", &[Offered { model: "q".into(), context: Some(131_072) }], None, None).unwrap();
+        let new = CardKind::ModelServer(new);
+        assert_eq!((limit(&new, 32_768), limit(&new, 8_192)), (None, None));
+        assert!(!json::to_string(&new).unwrap().contains("max_tokens"));
+    }
 }
