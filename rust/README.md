@@ -86,7 +86,7 @@ What each kind of agent can reach:
 |---|---|---|
 | Your own model | its project | its project, `.env` files too, and installed programs. Not the rest of your home folder. It has internet |
 | Codex | its project, in Codex's own sandbox | what Codex allows |
-| Antigravity | its project, in its own sandbox, plus temporary files and caches. It can't make git commits | what you can, except places with keys and logins, such as `~/.ssh` and `~/.aws`. Its commands have no internet, but it can search the web |
+| Antigravity | its project, in its own sandbox, plus temporary files and caches. It can't change anything in `.git`, so it can't stage or commit | what you can, except places with keys and logins, such as `~/.ssh` and `~/.aws`. Its commands have no internet, but it can search the web |
 | Claude Code | **whatever you can: it isn't in a sandbox** | whatever you can |
 
 - Agents run commands and change files without asking first.
@@ -94,7 +94,9 @@ What each kind of agent can reach:
 - Google [allows other programs to run `agy`](https://antigravity.google/docs/faq), but not to use its login themselves or to share an account. bobs only starts `agy`. Terms change, so look at them now and then.
 - A skill steers every agent that reads it, and Claude Code runs a skill's scripts with your permissions. So read one before you approve it. Skills are stored in `skills/` in this repo: **once you push it, anyone who can see the repo can read them**.
 - What agents remember goes to every agent in that project, Claude Code too. A model of your own could pick up something bad from the internet and write it there, so look at the memory (`m`) now and then.
-- Git hooks and settings are protected from your own models in repos that exist when a run starts. You get a note if a run makes a new repo.
+- Git hooks and settings are protected from Antigravity and your own models in repos that exist when a run starts. You get a note if your own model makes a new repo, but not if Antigravity does.
+- Antigravity starts the hooks and servers that it finds in a project's `.agents`, `.agent`, `_agents` and `_agent`, and those aren't in its sandbox. So neither it nor your own models can write there, or in the project's memory (`.bobs`). bobs doesn't stop Codex and Claude Code from doing that. If hooks of yours run a script from somewhere else in the project, they can still change that script.
+- Those five folders are always there while Antigravity or a model of your own works in a project. The ones that bobs made go away after that if they're empty. So a tool that wants an empty folder can't use a new project's own folder then, and an agent that switches to another git branch can't update what's in them.
 
 ## Not there yet
 
