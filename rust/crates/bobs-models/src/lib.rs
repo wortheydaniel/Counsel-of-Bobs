@@ -19,7 +19,8 @@ pub struct Ask<'a> {
     pub messages: &'a [Message],
     /// Tools the model may call, in the OpenAI format.
     pub tools: &'a json::Value,
-    pub max_tokens: u64,
+    /// The longest answer it may give. Without this, the server decides.
+    pub max_tokens: Option<u64>,
 }
 
 /// Part of an answer, as it arrives.
@@ -27,6 +28,8 @@ pub struct Ask<'a> {
 pub enum Piece<'a> {
     Text(&'a str),
     Thinking(&'a str),
+    /// Part of what it gives a tool.
+    Call(&'a str),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -50,6 +53,8 @@ pub enum Error {
     Quota(String),
     /// The answer broke off. What came before must not be taken for a whole answer.
     CutOff(String),
+    /// It went on for longer than anyone could want.
+    TooLong,
     Refused(String),
 }
 
@@ -61,6 +66,7 @@ impl fmt::Display for Error {
             Error::Busy(why) => write!(f, "the model is busy: {why}"),
             Error::Quota(why) => write!(f, "out of usage: {why}"),
             Error::CutOff(why) => write!(f, "the answer was cut off: {why}"),
+            Error::TooLong => write!(f, "the answer got far too long"),
             Error::Refused(why) => write!(f, "the model server refused: {why}"),
         }
     }

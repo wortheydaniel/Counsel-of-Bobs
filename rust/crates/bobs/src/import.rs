@@ -117,7 +117,7 @@ fn card(client: &Client, name: &str, old: &Value) -> Result<CardKind, String> {
             };
             let mut server = ModelServer::choose(&url, &models, some("model").as_deref(), old["context"].as_u64())?;
             server.vision = old["vision"].as_bool().unwrap_or(false);
-            server.max_tokens = old["max_tokens"].as_u64().unwrap_or(server.max_tokens);
+            server.max_tokens = old["max_tokens"].as_u64();
             Ok(CardKind::ModelServer(server))
         }
         other => Err(format!("this version has no cards of the kind \"{other}\"")),

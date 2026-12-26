@@ -25,7 +25,9 @@ use std::collections::BTreeMap;
 
 /// Goes up when a client and a daemon can no longer understand each other. `Status` with its `protocol`, `build` and
 /// `running`, and `Shutdown`, have to stay as they are, because that's how a new version replaces an old one.
-pub const PROTOCOL: u32 = 9;
+///
+/// 10: a card without `max_tokens` has no limit on its answers. Before, that meant 8,000, and an older daemon writes it down.
+pub const PROTOCOL: u32 = 10;
 
 /// The chat with all cards of a project at once. No card can have this name.
 pub const EVERYONE: &str = "everyone";
@@ -195,9 +197,7 @@ impl CardKind {
                 let url = offer.url.as_deref().unwrap_or(&old.url);
                 let model = offer.model.clone().ok_or("say which model")?;
                 let mut new = ModelServer::choose(url, &[Offered { model, context: offer.context }], None, None)?;
-                if old.max_tokens != default_max_tokens().min(old.context / 4) {
-                    new.max_tokens = old.max_tokens.min(new.context / 2);
-                }
+                new.max_tokens = old.max_tokens.map(|most| most.min(new.context / 2));
                 // Another model may not be able to look at images.
                 new.vision = old.vision && old.model == new.model && old.is_at(url);
                 CardKind::ModelServer(new)
@@ -226,8 +226,9 @@ pub struct ModelServer {
     pub context: u64,
     #[serde(default)]
     pub vision: bool,
-    #[serde(default = "default_max_tokens")]
-    pub max_tokens: u64,
+    /// The longest single answer. Without a limit, bobs watches for answers that only repeat themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
 }
 
 impl ModelServer {
@@ -247,8 +248,7 @@ impl ModelServer {
             (None, _) => return Err(format!("say which model: {}", names())),
         };
         let context = context.or(found.context).ok_or("the server doesn't say how much context the model has, so you have to")?;
-        let max_tokens = default_max_tokens().min(context / 4);
-        Ok(ModelServer { url: url.into(), model: found.model.clone(), context, vision: false, max_tokens })
+        Ok(ModelServer { url: url.into(), model: found.model.clone(), context, vision: false, max_tokens: None })
     }
 
     /// A name for its card: `qwen` for `Qwen/qwen3.5-122b`.
@@ -257,10 +257,6 @@ impl ModelServer {
         let name: String = last.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(char::is_ascii_lowercase).take(32).collect();
         if name.is_empty() { "model".into() } else { name }
     }
-}
-
-fn default_max_tokens() -> u64 {
-    8000
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -643,8 +639,8 @@ mod tests {
         let offered = |model: &str, context| Offered { model: model.into(), context };
         let one = [offered("Qwen/Qwen3.5-122b", Some(131_072))];
         let server = ModelServer::choose("http://x/v1", &one, None, None).unwrap();
-        assert_eq!((server.context, server.max_tokens, server.short_name().as_str()), (131_072, 8000, "qwen"));
-        assert_eq!(ModelServer::choose("u", &one, None, Some(4000)).unwrap().max_tokens, 1000);
+        assert_eq!((server.context, server.max_tokens, server.short_name().as_str()), (131_072, None, "qwen"));
+        assert_eq!(ModelServer::choose("u", &one, None, Some(4000)).unwrap().context, 4000);
         let two = [offered("a", None), offered("b", None)];
         assert!(ModelServer::choose("u", &two, None, None).unwrap_err().contains("a, b"));
         assert!(ModelServer::choose("u", &two, Some("b"), None).unwrap_err().contains("context"));
@@ -656,7 +652,24 @@ mod tests {
         let text = r#"{"name":"qwen","kind":"model_server","url":"http://127.0.0.1:8001/v1","model":"q","context":131072}"#;
         let card: Card = json::from_str(text).unwrap();
         let CardKind::ModelServer(server) = &card.kind else { panic!("{card:?}") };
-        assert_eq!((server.max_tokens, server.vision), (8000, false));
+        assert_eq!((server.max_tokens, server.vision), (None, false));
         assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
+    }
+
+    #[test]
+    fn a_limit_stays_with_its_card_and_none_stays_none() {
+        // What the versions before this one wrote.
+        let text = r#"{"name":"qwen","kind":"model_server","url":"http://x/v1","model":"q","context":131072,"max_tokens":8000}"#;
+        let old: Card = json::from_str(text).unwrap();
+        let limit = |kind: &CardKind, context| {
+            let offer = ModelOffer { model: Some("other".into()), context: Some(context), ..ModelOffer::default() };
+            let CardKind::ModelServer(new) = kind.with_model(&offer).unwrap() else { panic!() };
+            new.max_tokens
+        };
+        assert_eq!((limit(&old.kind, 32_768), limit(&old.kind, 8_192)), (Some(8_000), Some(4_096)));
+        let new = ModelServer::choose("http://x/v1", &[Offered { model: "q".into(), context: Some(131_072) }], None, None).unwrap();
+        let new = CardKind::ModelServer(new);
+        assert_eq!((limit(&new, 32_768), limit(&new, 8_192)), (None, None));
+        assert!(!json::to_string(&new).unwrap().contains("max_tokens"));
     }
 }

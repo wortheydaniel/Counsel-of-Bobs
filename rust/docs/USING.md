@@ -68,7 +68,23 @@ bobs card add codex --program ~/tools/codex
 bobs card add antigravity --model gemini-4-carbon-high
 ```
 
-`--vision` lets a model look at images in the project. `--max-tokens` is the longest single answer.
+`--vision` lets a model look at images in the project. `--max-tokens` limits how long a single answer can get: see [below](#when-a-model-gets-stuck).
+
+### When a model gets stuck
+
+bobs doesn't limit how much a model of your own thinks or writes. It watches the answer while it's written instead:
+
+- **It only repeats itself:** that answer is stopped, and the model is told to try something else. After three in a row the run ends.
+- **It's been on one answer for 10 minutes:** you get a note in the chat. It goes on, because it may only be hard work. Stop it if it looks wrong.
+- **Its run takes two hours:** it ends, also in the middle of an answer.
+
+This only notices the same words over and over: a passage of up to 8,000 bytes that comes back at least four times in a row, and 8,000 bytes of that in all. In what it writes to a file or gives a command, it takes 32,000. So a table with a page of equal rows is fine. If you want the same line a thousand times, ask for a command that writes it. A model that goes in circles with other words each time is for you to spot, or for the time limit.
+
+If an answer gets longer than the model has context for, its server cuts it off. The model is told to carry on, and bobs keeps your request and the end of what it wrote.
+
+If you'd rather have a limit, add the card with `--max-tokens 8000`, or another number up to half of its context. Then an answer is cut off there, and nobody watches for repeats. Thinking counts too, so leave enough room.
+
+Cards from before keep the limit they had. `bobs cards` shows which ones have one. To be rid of it, remove the card and add it again, with `--vision` if it had that. Its chats stay, but its roles, priority and lead go with it, so [set those again](#roles-and-priority) in each project.
 
 ### Swapping the model
 
@@ -77,6 +93,7 @@ Press `w` on a card for the models it can have, and Enter to swap. The agents ar
 - A swap counts **in all projects**. To have two models side by side, add a second card.
 - Chats, roles and priority stay. A card that's working finishes its turn with the old model and reads your next message with the new one.
 - **Default** is what the agent itself is set to.
+- A limit set with `--max-tokens` stays, but becomes at most half of the new model's context.
 - A new model of your own starts without `--vision`, because not every model can look at images.
 
 From the command line, `bobs model claude` lists them and `bobs model claude haiku` swaps.
@@ -207,7 +224,7 @@ In a project's folder, run `bobs import` with the folder of your Python copy, su
 | | |
 |---|---|
 | Projects | those that aren't in your list yet |
-| Cards | those you don't have yet. Not the ones that need a key or `https://`, or reach a model through Claude Code; it says what to do instead |
+| Cards | those you don't have yet. Not the ones that need a key or `https://`, or reach a model through Claude Code; it says what to do instead. A limit on answers (`max_tokens`) comes along |
 | Roles and priorities | for this project |
 | Your name and "about you" | for [all agents](#about-you) |
 | Lessons | you choose which become part of this project's [memory](#memory) |
@@ -241,7 +258,7 @@ bobs shutdown
 
 ## Limits
 
-A run of one agent ends after 2 hours. For your own models, one command can take up to 10 minutes and a run up to 250 steps.
+A run of one agent ends after 2 hours. For your own models, one command can take up to 10 minutes, a run up to 250 steps, and one answer can be up to 16 MB.
 
 A job's plan has at most 12 steps. A memory note, and what you say about yourself, can be up to 1,000 characters.
 

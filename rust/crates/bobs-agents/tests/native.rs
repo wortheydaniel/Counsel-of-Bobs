@@ -70,7 +70,7 @@ fn turn(ask: &str) -> Turn {
     Turn { about: "You are qwen.".into(), ask: ask.into(), changes: true, ..Turn::default() }
 }
 
-type OnEvent = Box<dyn Fn(&What, &Stop)>;
+type OnEvent = Box<dyn Fn(&What, &Stop) + Send + Sync>;
 
 struct Fixture {
     top: PathBuf,
@@ -121,11 +121,14 @@ impl Fixture {
         }
     }
 
-    fn run(&self, ask: &str) -> End {
+    fn run_on(&self, model: &dyn Model, ask: &str) -> End {
         let sandbox = Sandbox::new(&self.top.join("project"), &self.top.join("private"), Rules::default()).unwrap();
-        let agent = NativeLoop { model: &self.model, sandbox: &sandbox, settings: self.settings };
         let conversation = self.saved.lock().unwrap().clone();
-        let end = agent.run(&turn(ask), conversation, self, &self.stop);
+        NativeLoop { model, sandbox: &sandbox, settings: self.settings }.run(&turn(ask), conversation, self, &self.stop)
+    }
+
+    fn run(&self, ask: &str) -> End {
+        let end = self.run_on(&self.model, ask);
         if end.state != EndState::Stopped {
             assert!(self.model.replies.lock().unwrap().is_empty(), "the script wasn't finished: {end:?}");
         }
@@ -268,6 +271,187 @@ fn blocked_empty_and_unfinished_answers() {
     assert_eq!(f.run("go").text, "whole");
 }
 
+/// Writes the same thing for ever, until someone hangs up.
+struct Stuck {
+    says: fn(&str) -> Piece<'_>,
+    /// How often it gets stuck before it answers.
+    times: usize,
+    asked: Mutex<Vec<Vec<Message>>>,
+}
+
+impl Model for Stuck {
+    fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+        let number = {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(ask.messages.to_vec());
+            asked.len()
+        };
+        if number > self.times {
+            return say("ok");
+        }
+        for _ in 0..100_000 {
+            if stop.is_stopped() {
+                return Err(Error::Stopped);
+            }
+            piece((self.says)("Wait, let me check that again. "));
+        }
+        panic!("nobody hung up");
+    }
+}
+
+#[test]
+fn a_model_that_repeats_itself_is_told_and_then_stopped() {
+    let run = |f: &Fixture, says, times| {
+        let model = Stuck { says, times, asked: Mutex::default() };
+        let end = f.run_on(&model, "go");
+        (end, model.asked.into_inner().unwrap())
+    };
+    for says in [|t| Piece::Text(t), |t| Piece::Thinking(t), |t| Piece::Call(t)] as [fn(&str) -> Piece<'_>; 3] {
+        let f = Fixture::new(Vec::new());
+        let (end, asked) = run(&f, says, 2);
+        assert_eq!((end.state, asked.len()), (EndState::Done, 3));
+        assert!(asked[1].last().unwrap().text().contains("repeating"), "{:?}", asked[1].last());
+        assert!(f.has(|w| matches!(w, What::Note { text } if text.contains("repeating itself"))));
+        let (end, asked) = run(&Fixture::new(Vec::new()), says, 100);
+        assert!(end.state == EndState::Error && end.text.contains("repeating itself"), "{end:?}");
+        assert_eq!(asked.len(), 3);
+    }
+}
+
+#[test]
+fn an_empty_or_cut_off_answer_is_no_way_out_of_a_loop() {
+    struct Between(Reply, Stuck);
+    impl Model for Between {
+        fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+            let number = self.1.asked.lock().unwrap().len();
+            if number == 2 {
+                self.1.asked.lock().unwrap().push(Vec::new());
+                return self.0.as_ref().map(Answer::clone).map_err(|_| Error::Stopped);
+            }
+            self.1.answer(ask, stop, piece)
+        }
+    }
+    let run = |between: Reply| {
+        let model = Between(between, Stuck { says: |t| Piece::Thinking(t), times: 4, asked: Mutex::default() });
+        let end = Fixture::new(Vec::new()).run_on(&model, "go");
+        (end.state, model.1.asked.into_inner().unwrap().len())
+    };
+    let half = || Ok(Answer { text: "half".into(), cut: true, ..Answer::default() });
+    assert_eq!(run(say("")), (EndState::Error, 4));
+    assert_eq!(run(half()), (EndState::Error, 4));
+    // A whole one shows that it gets somewhere.
+    assert_eq!(run(shell("true")), (EndState::Done, 5));
+    assert_eq!(run(say("I'll do this:")), (EndState::Done, 5));
+}
+
+#[test]
+fn an_answer_that_got_far_too_long_isnt_asked_for_again() {
+    let f = Fixture::new(vec![Err(Error::TooLong)]);
+    let end = f.run("go");
+    assert!(end.state == EndState::Error && end.text.contains("too long"), "{end:?}");
+}
+
+#[test]
+fn a_card_with_a_limit_isnt_watched() {
+    let rows = "0,0,0,0,0,0\n".repeat(1_000);
+    let mut f = Fixture::new(vec![say(&rows)]);
+    f.settings.max_tokens = Some(8_000);
+    assert_eq!(f.run("go").state, EndState::Done);
+    let f = Fixture::new(vec![say(&rows), say("ok")]);
+    assert_eq!(f.run("go").text, "ok");
+    assert!(!f.saved.lock().unwrap().iter().any(|m| m.text().contains("0,0,0")), "what was stopped isn't kept");
+}
+
+/// The same, but it takes its time.
+struct Slow(Stuck);
+
+impl Model for Slow {
+    fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+        self.0.answer(ask, stop, &mut |p| {
+            std::thread::sleep(Duration::from_millis(1));
+            piece(p);
+        })
+    }
+}
+
+#[test]
+fn the_time_limit_and_the_owner_reach_into_an_answer() {
+    let forever = || Stuck { says: |t| Piece::Text(t), times: 100, asked: Mutex::default() };
+    // With a limit on its length, nobody watches what's in it.
+    let mut f = Fixture::new(Vec::new());
+    f.settings.max_tokens = Some(8_000);
+    f.settings.run_time = Duration::from_millis(50);
+    f.settings.long = Duration::ZERO;
+    let end = f.run_on(&Slow(forever()), "go");
+    assert!(end.state == EndState::Error && end.text.contains("time limit"), "{end:?}");
+    let notes = |f: &Fixture| f.events.lock().unwrap().iter().filter(|w| matches!(w, What::Note { .. })).count();
+    assert_eq!(notes(&f), 1, "the owner hears once that it takes long");
+
+    let mut f = Fixture::new(Vec::new());
+    f.settings.max_tokens = Some(8_000);
+    f.on_event = Box::new(|_, stop| stop.stop());
+    assert_eq!(f.run_on(&Slow(forever()), "go").state, EndState::Stopped);
+}
+
+/// Says nothing for this long, as a server does that thinks without telling, or only keeps the line open.
+struct Silent(Duration, AtomicU32);
+
+impl Model for Silent {
+    fn answer(&self, _: &Ask, stop: &Stop, _: &mut dyn FnMut(Piece)) -> Reply {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        if stop.wait(self.0) { Err(Error::Stopped) } else { Err(Error::Off("silent".into())) }
+    }
+}
+
+#[test]
+fn time_passes_while_the_server_is_silent_too() {
+    let noted = |f: &Fixture| {
+        f.events.lock().unwrap().iter().filter(|w| matches!(w, What::Note { text } if text.contains("this one answer"))).count()
+    };
+    let mut f = Fixture::new(Vec::new());
+    (f.settings.long, f.settings.run_time) = (Duration::from_millis(50), Duration::from_millis(200));
+    let start = Instant::now();
+    let end = f.run_on(&Silent(Duration::from_secs(20), AtomicU32::new(0)), "go");
+    assert!(end.state == EndState::Error && end.text.contains("time limit"), "{end:?}");
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+    assert_eq!(noted(&f), 1);
+    // Asking again is still the same answer: there's one note, and no new time.
+    let mut f = Fixture::new(Vec::new());
+    (f.settings.long, f.settings.run_time) = (Duration::from_millis(300), Duration::from_millis(500));
+    let slow = Silent(Duration::from_millis(200), AtomicU32::new(0));
+    let end = f.run_on(&slow, "go");
+    assert!(end.text.contains("time limit"), "{end:?}");
+    assert_eq!((noted(&f), slow.1.into_inner()), (1, 3));
+    // A run that's over in the meantime doesn't also say that you could stop it.
+    let mut f = Fixture::new(Vec::new());
+    (f.settings.long, f.settings.run_time) = (Duration::from_millis(50), Duration::from_millis(50));
+    f.run_on(&Silent(Duration::from_secs(20), AtomicU32::new(0)), "go");
+    assert_eq!(noted(&f), 0);
+}
+
+#[test]
+fn an_answer_that_is_over_leaves_nothing_behind() {
+    /// Doesn't look at whether it was stopped, and then breaks.
+    struct Careless(usize);
+    impl Model for Careless {
+        fn answer(&self, _: &Ask, _: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+            (0..self.0).for_each(|_| piece(Piece::Text("Wait, let me check that again. ")));
+            assert!(self.0 > 0, "broken on purpose");
+            Err(Error::CutOff("gone".into()))
+        }
+    }
+    // What still arrives after a stop isn't shown: 8,000 bytes of each of the three answers are.
+    let f = Fixture::new(Vec::new());
+    assert!(f.run_on(&Careless(10_000), "go").text.contains("repeating itself"));
+    let shown = f.events.lock().unwrap().iter().filter(|w| matches!(w, What::Text { .. })).count();
+    assert!((3 * 250..3 * 300).contains(&shown), "{shown}");
+    // The clock doesn't go on for two hours when the answer ends with a panic.
+    let start = Instant::now();
+    let run = std::panic::AssertUnwindSafe(|| f.run_on(&Careless(0), "go"));
+    assert!(std::panic::catch_unwind(run).is_err());
+    assert!(start.elapsed() < Duration::from_secs(60));
+}
+
 #[test]
 fn a_broken_server_is_asked_again_but_not_for_ever() {
     let broken = || Err(Error::CutOff("gone".into()));
@@ -343,21 +527,72 @@ fn a_message_during_the_last_answer_isnt_lost() {
 #[test]
 fn a_long_run_fits_the_context_and_repeats_are_pointed_out() {
     // One byte to a token is what long numbers can cost, three times what we'd guess.
-    for (token, context) in [(3, 14_000), (1, 40_000)] {
-        let mut replies: Vec<_> = (0..40).map(|_| shell("seq 1 3000")).collect();
+    // Without a limit, a quarter stays free for the answer, but no more than 32,000 tokens.
+    for (token, context, limit, room) in [(3, 14_000, Some(2_000), 2_000), (1, 40_000, None, 10_000), (1, 160_000, None, 32_000)] {
+        let mut replies: Vec<_> = (0..60).map(|_| shell("seq 1 3000")).collect();
         replies.push(say("ok"));
         let mut f = Fixture::new(replies);
         f.model.token = token;
         f.settings.context = context;
-        f.settings.max_tokens = 2_000;
+        f.settings.max_tokens = limit;
         assert_eq!(f.run("the task").state, EndState::Done);
         let asked = f.model.asked.lock().unwrap();
         let most = asked.iter().map(|m| f.model.tokens(m)).max().unwrap() as u64;
-        assert!(most <= context - 2_000, "{most} tokens in {context}");
+        assert!(most <= context - room, "{most} tokens in {context}");
         assert!(most > context / 3, "it threw away far too much: {most} in {context}");
         assert!(asked.iter().all(|m| m.iter().any(|m| m.text() == "the task")), "it must never forget what it's doing");
         assert!(asked.iter().flatten().any(|m| m.text().contains("exactly this 4 times")));
     }
+}
+
+#[test]
+fn an_answer_that_fills_the_context_does_not_cost_the_task() {
+    // Without a limit, an answer goes on until the server has no more room.
+    for lines in [500, 1_500, 2_700] {
+        let long: String = (0..lines).map(|i| format!("Row {i:>5}: one part of a long report.\n")).collect();
+        let cut = || Ok(Answer { text: long.clone(), cut: true, ..Answer::default() });
+        let f = Fixture::new(vec![shell("seq 1 3000"), cut(), cut(), say("ok")]);
+        assert_eq!(f.run("the task").state, EndState::Done);
+        let asked = f.model.asked.lock().unwrap();
+        for messages in asked.iter() {
+            assert!(messages.iter().any(|m| m.text() == "the task"), "{lines} lines: it forgot what it's doing");
+            assert!(f.model.tokens(messages) < 32_768 * 3 / 4, "{lines} lines: no room for an answer");
+        }
+        let end = &long[long.len() - 1_000..];
+        assert!(
+            asked[3].iter().any(|m| m.role == Role::Assistant && m.text().ends_with(end)),
+            "{lines} lines: it can't carry on from there"
+        );
+    }
+}
+
+#[test]
+fn only_the_owner_starts_a_new_task() {
+    // What bobs says in between, and images, come as messages from the owner too, because servers know nothing else.
+    let long = |i: usize| shell(&format!("echo {i}; : {}", "y".repeat(2_500)));
+    let half = || Ok(Answer { text: "half".into(), cut: true, ..Answer::default() });
+    let image = call("view_image", json::json!({"path": "a.png"}));
+    let between = [say(""), half(), say("I'll do this:"), image].into_iter().enumerate();
+    let mut replies: Vec<_> = between.flat_map(|(n, reply)| [reply].into_iter().chain((0..10).map(move |i| long(n * 10 + i)))).collect();
+    replies.push(say("ok"));
+    let mut f = Fixture::new(replies);
+    (f.settings.context, f.settings.vision) = (16_000, true);
+    fs::write(f.file("a.png"), b"\x89PNG\r\n\x1a\nrest").unwrap();
+    let end = f.run_on(&f.model, "the task");
+    assert_eq!(end, End { state: EndState::Done, text: "ok".into() });
+    assert!(f.model.asked.lock().unwrap().iter().all(|m| m.iter().any(|m| m.text() == "the task")), "it forgot what it's doing");
+}
+
+#[test]
+fn a_file_almost_as_long_as_the_context_can_be_written() {
+    let content: String = (0..2_000).map(|i| format!("Row {i:>5}: one part of a long file.\n")).collect();
+    let f = Fixture::new(vec![call("write_file", json::json!({"path": "a.txt", "content": content})), shell("wc -l a.txt"), say("ok")]);
+    assert_eq!(f.run_on(&f.model, "the task"), End { state: EndState::Done, text: "ok".into() });
+    assert_eq!(fs::read_to_string(f.file("a.txt")).unwrap(), content);
+    let asked = f.model.asked.lock().unwrap();
+    assert_eq!(asked[1].iter().map(|m| m.role).collect::<Vec<_>>(), [Role::System, Role::User, Role::Assistant, Role::Tool]);
+    let given = &asked[1][2].tool_calls[0].function.arguments;
+    assert!(given.contains("a.txt") && given.contains("left out") && given.len() < 1_000, "{given}");
 }
 
 #[test]

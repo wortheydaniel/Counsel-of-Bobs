@@ -3,24 +3,27 @@
 use crate::{Answer, Error, Piece, ToolCall};
 use bobs_http::read_line;
 use bobs_proto::json::{self, Value};
+use std::cell::Cell;
 use std::io::BufRead;
 
 const MAX_LINE: usize = 4 << 20;
+/// Text, thinking and calls together. No model gets there by working.
 const MAX_ANSWER: usize = 16 << 20;
 const MAX_CALLS: u64 = 64;
 
 pub fn read(from: &mut impl BufRead, piece: &mut dyn FnMut(Piece)) -> Result<Answer, Error> {
     let mut answer = Answer::default();
-    let (mut size, mut finished) = (0, false);
+    let (size, mut finished) = (Cell::new(0), false);
+    let piece = &mut |p: Piece| {
+        let (Piece::Text(text) | Piece::Thinking(text) | Piece::Call(text)) = p;
+        size.set(size.get() + text.len());
+        piece(p);
+    };
     loop {
         let line = read_line(from, MAX_LINE).map_err(|e| Error::CutOff(e.to_string()))?;
         let Some(line) = line else {
             return Err(Error::CutOff("the stream ended without saying it was done".into()));
         };
-        size += line.len();
-        if size > MAX_ANSWER * 8 {
-            return Err(Error::CutOff("the answer is far too long".into()));
-        }
         let Some(data) = line.strip_prefix(b"data:").map(<[u8]>::trim_ascii) else {
             continue; // comments, blank lines and other fields
         };
@@ -42,9 +45,8 @@ pub fn read(from: &mut impl BufRead, piece: &mut dyn FnMut(Piece)) -> Result<Ans
             finished = true;
             answer.cut = why == "length";
         }
-        let arguments: usize = answer.calls.iter().map(|c| c.function.arguments.len()).sum();
-        if answer.text.len() + arguments > MAX_ANSWER {
-            return Err(Error::CutOff("the answer is far too long".into()));
+        if size.get() > MAX_ANSWER {
+            return Err(Error::TooLong);
         }
     }
 }
@@ -76,6 +78,7 @@ fn add(answer: &mut Answer, delta: &Value, piece: &mut dyn FnMut(Piece)) -> Resu
         }
         if let Some(arguments) = part["function"]["arguments"].as_str() {
             call.function.arguments.push_str(arguments);
+            piece(Piece::Call(arguments));
         }
     }
     Ok(())
@@ -104,13 +107,14 @@ pub fn message(error: &Value) -> String {
 mod tests {
     use super::*;
 
-    fn run(stream: &str) -> (Result<Answer, Error>, String, String) {
-        let (mut text, mut thinking) = (String::new(), String::new());
+    fn run(stream: &str) -> (Result<Answer, Error>, String, String, String) {
+        let (mut text, mut thinking, mut calls) = (String::new(), String::new(), String::new());
         let answer = read(&mut stream.as_bytes(), &mut |p| match p {
             Piece::Text(t) => text += t,
             Piece::Thinking(t) => thinking += t,
+            Piece::Call(t) => calls += t,
         });
-        (answer, text, thinking)
+        (answer, text, thinking, calls)
     }
 
     /// Lines as vLLM 0.35 sends them for qwen.
@@ -135,12 +139,13 @@ data: [DONE]
 
     #[test]
     fn a_vllm_answer_with_a_tool_call() {
-        let (answer, text, thinking) = run(VLLM);
+        let (answer, text, thinking, calls) = run(VLLM);
         let answer = answer.unwrap();
         assert_eq!((text.as_str(), thinking.as_str(), answer.text.as_str()), ("Listing.", "I should", "Listing."));
         assert_eq!((answer.prompt_tokens, answer.completion_tokens, answer.cut), (277, 75, false));
         assert_eq!(answer.calls.len(), 1);
         assert_eq!((answer.calls[0].id.as_str(), answer.calls[0].function.arguments.as_str()), ("t1", r#"{"command": "ls -la"}"#));
+        assert_eq!(calls, r#"{"command": "ls -la"}"#, "it can be watched while it's written");
     }
 
     #[test]
@@ -169,5 +174,21 @@ data: [DONE]
         let gap = one(r#"{"tool_calls":[{"index":2,"function":{"name":"a","arguments":"{}"}}]}"#).unwrap();
         assert_eq!((gap.calls.len(), gap.calls[0].id.as_str(), gap.calls[0].kind.as_str()), (1, "call_0", "function"));
         assert!(matches!(one(r#"{"tool_calls":[{"index":999999999}]}"#), Err(Error::Refused(_))));
+    }
+
+    #[test]
+    fn an_answer_has_an_end_and_thinking_counts_too() {
+        let much = "x".repeat(1 << 20);
+        let call = json::json!({"tool_calls": [{"index": 0, "function": {"name": "f", "arguments": much}}]});
+        for delta in [json::json!({"content": much}), json::json!({"reasoning": much}), call] {
+            let line = format!("data: {}\n\n", json::json!({"choices": [{"delta": delta}]}));
+            assert_eq!(run(&line.repeat(17)).0, Err(Error::TooLong));
+        }
+        // What's around a small piece doesn't count, because then a long answer in small pieces would end here.
+        let around = format!("data: {}\n\n", json::json!({"choices": [{"delta": {"content": "x"}}], "around": much}));
+        assert_eq!(
+            run(&(around.repeat(130) + "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\ndata: [DONE]\n")).0.unwrap().text.len(),
+            130
+        );
     }
 }

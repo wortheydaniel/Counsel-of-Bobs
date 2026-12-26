@@ -10,6 +10,7 @@ mod native;
 mod program;
 mod tools;
 mod utf8;
+mod watch;
 
 pub use antigravity::Antigravity;
 pub use claude::Claude;
@@ -23,7 +24,7 @@ use bobs_proto::{EndState, What};
 use std::path::PathBuf;
 
 /// What an agent needs from whoever runs it.
-pub trait Host {
+pub trait Host: Sync {
     fn event(&self, what: What);
     /// Messages from the owner that arrived since the last call.
     fn messages(&self) -> Vec<String>;
