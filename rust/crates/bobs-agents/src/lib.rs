@@ -1,17 +1,22 @@
-//! The agents themselves: [`NativeLoop`] for models that only answer, which are a server or [`OpenRouter`], and [`Claude`]
-//! and [`Codex`] for the command-line agents that are signed in to the owner's account.
+//! The agents themselves: [`NativeLoop`] for models that only answer, which are a server or [`OpenRouter`], and [`Claude`],
+//! [`Codex`] and [`Antigravity`] for the command-line agents that are signed in to the owner's account.
 
+mod antigravity;
 mod claude;
 mod codex;
 mod history;
+mod models;
 mod native;
 mod openrouter;
 mod program;
 mod tools;
 mod utf8;
+mod watch;
 
+pub use antigravity::Antigravity;
 pub use claude::Claude;
 pub use codex::Codex;
+pub use models::models;
 pub use native::{NativeLoop, Settings};
 pub use openrouter::{OpenRouter, key_file};
 pub use program::{end_leftovers, find};
@@ -21,7 +26,7 @@ use bobs_proto::{EndState, What};
 use std::path::PathBuf;
 
 /// What an agent needs from whoever runs it.
-pub trait Host {
+pub trait Host: Sync {
     fn event(&self, what: What);
     /// Messages from the owner that arrived since the last call.
     fn messages(&self) -> Vec<String>;

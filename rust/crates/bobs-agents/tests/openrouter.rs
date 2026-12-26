@@ -48,6 +48,10 @@ impl Fixture {
 
     /// The answer, and the text as it came.
     fn answer(&self, tools: &Value) -> (Result<Answer, Error>, String) {
+        self.answer_within(Some(70), tools)
+    }
+
+    fn answer_within(&self, max_tokens: Option<u64>, tools: &Value) -> (Result<Answer, Error>, String) {
         let messages = [Message::system("Be brief."), Message::user("hi")];
         let mut said = String::new();
         let mut piece = |p: Piece| {
@@ -58,7 +62,7 @@ impl Fixture {
                 }
             }
         };
-        let done = self.with(|o| o.answer(&Ask { messages: &messages, tools, max_tokens: 70 }, &self.stop, &mut piece));
+        let done = self.with(|o| o.answer(&Ask { messages: &messages, tools, max_tokens }, &self.stop, &mut piece));
         (done, said)
     }
 
@@ -101,6 +105,9 @@ fn a_streamed_answer_with_a_tool_call() {
     assert_eq!((&asked["model"], &asked["max_tokens"], &asked["stream"]), (&json!("acme/llama-9b"), &json!(70), &json!(true)));
     assert_eq!((&asked["tools"], &asked["reasoning"]["effort"]), (&tools, &json!("high")));
     assert_eq!(asked["messages"][1], json!({"role": "user", "content": "hi"}));
+    f.answer_within(None, &tools).0.unwrap();
+    let asked: Value = json::from_str(&f.file("input")).unwrap();
+    assert!(asked.get("max_tokens").is_none(), "without a limit it isn't mentioned");
 }
 
 #[test]
@@ -167,14 +174,16 @@ fn what_the_owner_leaves_open_is_filled_in() {
     let mut f = Fixture::new(&http("200", MODEL));
     let complete = |f: &Fixture| f.with(|o| o.complete());
     let done = complete(&f).unwrap();
-    // The provider without tools doesn't count.
-    assert_eq!((done.context, done.max_tokens, done.vision), (100_000, 4_000, true));
+    // The provider without tools doesn't count. Without a limit from the owner, there's none.
+    assert_eq!((done.context, done.max_tokens, done.vision), (100_000, None, true));
+    f.settings.max_tokens = Some(80_000);
+    assert_eq!(complete(&f).unwrap().max_tokens, Some(50_000), "a limit has to fit a context that the owner didn't know");
     assert!(f.file("args").contains("https://openrouter.ai/api/v1/models/acme/llama-9b/endpoints"));
     f.settings.providers = vec!["acme/us".into()];
     assert_eq!(complete(&f).unwrap().context, 200_000);
-    (f.settings.context, f.settings.max_tokens) = (50_000, 9_000);
+    (f.settings.context, f.settings.max_tokens) = (50_000, Some(9_000));
     let done = complete(&f).unwrap();
-    assert_eq!((done.context, done.max_tokens), (50_000, 9_000));
+    assert_eq!((done.context, done.max_tokens), (50_000, Some(9_000)));
     for (provider, want) in [("ac", "none of the providers"), ("other", "can't call tools")] {
         f.settings.providers = vec![provider.into()];
         let why = complete(&f).unwrap_err();

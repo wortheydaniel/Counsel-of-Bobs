@@ -2,7 +2,7 @@ use crate::board::{Home, Member};
 use crate::hand;
 use crate::jobs::Part;
 use crate::place::Place;
-use bobs_agents::{Claude, Codex, End, Host, NativeLoop, OpenRouter, Settings, Turn};
+use bobs_agents::{Antigravity, Claude, Codex, End, Host, NativeLoop, OpenRouter, Settings, Turn};
 use bobs_models::{Message, Model, OpenAiServer};
 use bobs_proto::{Card, CardKind, EndState, Project, RunId, Stop, What, printable};
 use bobs_sandbox::{Rules, Sandbox};
@@ -112,7 +112,9 @@ impl Job {
             return Err(format!("the project's folder {} isn't there", folder.display()));
         }
         let session = || if self.fresh { None } else { read_json::<String>(&host.file).ok().flatten() };
-        Ok(match &self.card.kind {
+        // The owner may have given it another model since this run began.
+        let now = self.home.cards().iter().find(|c| c.name == self.card.name).map(|c| c.kind.clone());
+        Ok(match now.as_ref().unwrap_or(&self.card.kind) {
             CardKind::ModelServer(s) => {
                 let settings = Settings { context: s.context, max_tokens: s.max_tokens, vision: s.vision, ..Settings::default() };
                 return self.native(&OpenAiServer::new(s).map_err(|e| e.to_string())?, settings, &host, folder);
@@ -126,6 +128,9 @@ impl Job {
             }
             CardKind::Codex(settings) => {
                 Codex { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
+            }
+            CardKind::Antigravity(settings) => {
+                Antigravity { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
             }
         })
     }

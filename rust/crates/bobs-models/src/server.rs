@@ -43,9 +43,12 @@ fn base(url: &str) -> Result<Url, Error> {
 impl Model for OpenAiServer {
     fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Result<Answer, Error> {
         let mut body = json::json!({
-            "model": self.model, "messages": ask.messages, "max_tokens": ask.max_tokens,
+            "model": self.model, "messages": ask.messages,
             "stream": true, "stream_options": {"include_usage": true},
         });
+        if let Some(most) = ask.max_tokens {
+            body["max_tokens"] = most.into();
+        }
         if ask.tools.as_array().is_some_and(|t| !t.is_empty()) {
             body["tools"] = ask.tools.clone();
         }
@@ -100,27 +103,37 @@ mod tests {
     fn server(handler: impl Fn(Request, Responder) + Send + Sync + 'static) -> (Server, ModelServer) {
         let server = Server::start("127.0.0.1:0".parse().unwrap(), Limits::default(), handler).unwrap();
         let url = format!("http://{}/v1/", server.address());
-        (server, ModelServer { url, model: "m".into(), context: 9000, vision: false, max_tokens: 100 })
+        (server, ModelServer { url, model: "m".into(), context: 9000, vision: false, max_tokens: None })
     }
 
     fn ask(settings: &ModelServer, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Result<Answer, Error> {
         let messages = [Message::user("hi")];
-        OpenAiServer::new(settings)?.answer(&Ask { messages: &messages, tools: &json::json!([]), max_tokens: 7 }, stop, piece)
+        OpenAiServer::new(settings)?.answer(
+            &Ask { messages: &messages, tools: &json::json!([]), max_tokens: settings.max_tokens },
+            stop,
+            piece,
+        )
     }
 
     #[test]
     fn asks_in_the_right_format() {
-        let (_server, settings) = server(|r, to| {
+        let (tell, told) = mpsc::channel();
+        let (_server, mut settings) = server(move |r, to| {
             let body: json::Value = json::from_slice(&r.body).unwrap();
+            tell.send(body.get("max_tokens").cloned()).unwrap();
             assert_eq!((r.method.as_str(), r.path.as_str()), ("POST", "/v1/chat/completions"));
             assert_eq!(body["messages"], json::json!([{"role": "user", "content": "hi"}]));
-            assert_eq!((&body["stream"], &body["max_tokens"]), (&json::json!(true), &json::json!(7)));
+            assert_eq!(body["stream"], true);
             assert!(body.get("tools").is_none(), "some servers refuse an empty list");
             let mut to = to.stream(200, "text/event-stream").unwrap();
             to.write(b"data: {\"choices\":[{\"delta\":{\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n").unwrap();
             to.finish().unwrap();
         });
-        assert_eq!(ask(&settings, &Stop::new(), &mut |_| ()).unwrap().text, "hello");
+        for limit in [None, Some(7)] {
+            settings.max_tokens = limit;
+            assert_eq!(ask(&settings, &Stop::new(), &mut |_| ()).unwrap().text, "hello");
+            assert_eq!(told.recv().unwrap(), limit.map(json::Value::from), "without a limit it isn't mentioned");
+        }
     }
 
     #[test]

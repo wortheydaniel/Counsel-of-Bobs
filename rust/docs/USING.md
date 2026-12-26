@@ -32,6 +32,7 @@ Your whole home folder can't be a project, nor can a folder that overlaps with a
 | c | clear the chat. The agent forgets it; a copy stays in the history file |
 | a | add cards, or switch them on and off for this project |
 | e | roles and priority |
+| w | swap the card's [model](#swapping-the-model) |
 | j | [jobs](#jobs) |
 | m | what the agents know about this project: its [memory](#memory) |
 | s | [skills](#skills), and which are on in this project |
@@ -54,7 +55,7 @@ The **SYSTEM** line at the top shows how busy the computer is:
 
 Cards are shared by all projects. A new one is switched on everywhere until you switch it off.
 
-When you start a project or press `a`, bobs looks for `claude`, `codex`, and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
+When you start a project or press `a`, bobs looks for `claude`, `codex`, `agy` (Antigravity), and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
 
 If a server doesn't say how much context its model has, you're asked for it. Use the number of tokens the server loaded the model with.
 
@@ -64,9 +65,39 @@ From the command line there are a few more settings:
 bobs card add http://127.0.0.1:1234/v1 gemma --model gemma-4 --context 32768 --vision
 bobs card add claude opus --model opus
 bobs card add codex --program ~/tools/codex
+bobs card add antigravity --model gemini-4-carbon-high
 ```
 
-`--vision` lets a model look at images in the project. `--max-tokens` is the longest single answer.
+`--vision` lets a model look at images in the project. `--max-tokens` limits how long a single answer can get: see [below](#when-a-model-gets-stuck).
+
+### When a model gets stuck
+
+bobs doesn't limit how much a model of your own, or one at OpenRouter, thinks or writes. It watches the answer while it's written instead:
+
+- **It only repeats itself:** that answer is stopped, and the model is told to try something else. After three in a row the run ends.
+- **It's been on one answer for 10 minutes:** you get a note in the chat. It goes on, because it may only be hard work. Stop it if it looks wrong.
+- **Its run takes two hours:** it ends, also in the middle of an answer.
+
+This only notices the same words over and over: a passage of up to 8,000 bytes that comes back at least four times in a row, and 8,000 bytes of that in all. In what it writes to a file or gives a command, it takes 32,000. So a table with a page of equal rows is fine. If you want the same line a thousand times, ask for a command that writes it. A model that goes in circles with other words each time is for you to spot, or for the time limit.
+
+If an answer gets longer than the model has context for, its server cuts it off. The model is told to carry on, and bobs keeps your request and the end of what it wrote.
+
+If you'd rather have a limit, add the card with `--max-tokens 8000`, or another number up to half of its context. Then an answer is cut off there, and nobody watches for repeats. Thinking counts too, so leave enough room.
+
+Cards from before keep the limit they had. `bobs cards` shows which ones have one. To be rid of it, remove the card and add it again, with `--vision` if it had that. Its chats stay, but its roles, priority and lead go with it, so [set those again](#roles-and-priority) in each project.
+
+### Swapping the model
+
+Press `w` on a card for the models it can have, and Enter to swap. The agents are asked themselves, so the list is what your account and version offer now. For a model of your own it shows what its server has, and other servers on this computer. For a card at OpenRouter it shows [those that can get the work](#openrouter), with what they cost. The last row is for a model that isn't listed, or a server on another computer.
+
+- A swap counts **in all projects**. To have two models side by side, add a second card.
+- Chats, roles and priority stay. A card that's working finishes its turn with the old model and reads your next message with the new one.
+- **Default** is what the agent itself is set to.
+- A limit set with `--max-tokens` stays, but becomes at most half of the new model's context.
+- A new model of your own starts without `--vision`, because not every model can look at images.
+- At OpenRouter, a new model's context and vision are looked up again. `--effort` and `--providers` stay.
+
+From the command line, `bobs model claude` lists them and `bobs model claude haiku` swaps.
 
 ### OpenRouter
 
@@ -78,10 +109,12 @@ bobs card add openrouter --model qwen/qwen3.5-122b    # or on the board: press a
 bobs card add openrouter careful --model qwen/qwen3.5-122b --effort high --providers fireworks/us,together/us
 ```
 
-- **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read. Agents in the sandbox can't see it, and it's never in a chat, a card or a project. Claude Code works with your permissions, so it could read it.
-- **What a model can take,** its context and whether it sees images, comes from OpenRouter. `--context` and `--max-tokens` set something else.
-- **Privacy.** Only providers that don't keep what they're sent, and don't train on it, get the work. `--providers` narrows that down to the ones you name, as OpenRouter writes them. A name such as `fireworks` includes all of its variants. If no provider is left, the card says so instead of using another.
-- **Costs.** There's no limit in bobs. Set one for the key at OpenRouter. `bobs doctor` checks the key and says how much of that limit is left.
+- **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read, and never in a chat, a card or a project. Models in bobs' sandbox can't see it, and Antigravity isn't allowed to read it. Claude Code and Codex can read what you can, so bobs can't keep it from them.
+- **What a model can take,** its context and whether it sees images, comes from OpenRouter. If its providers differ, the smallest context counts. `--context` sets something else.
+- **Long answers** aren't limited. bobs [watches them](#when-a-model-gets-stuck), as for your own models. `--max-tokens` sets a limit instead.
+- **Privacy.** Only providers that OpenRouter counts as keeping nothing, and that don't train on it, get the work. So not every model works here. `--providers` narrows that down to the ones you name, as OpenRouter writes them. A name such as `fireworks` includes all of its variants. If no provider is left, bobs says so instead of using another.
+- **One exception to that:** some of those providers do keep what breaks their rules on safety. To leave them out too, choose "ZDR only" in your [privacy settings at OpenRouter](https://openrouter.ai/settings/privacy). bobs can't do that for you.
+- **Costs.** bobs doesn't limit what you spend. Set a limit for the key at OpenRouter. At every step, a model gets the whole chat again, and some have room for a million tokens. With `--context 128000`, bobs shortens long chats earlier. `bobs doctor` checks the key and says how much of that limit is left.
 
 ## Roles and priority
 
@@ -94,7 +127,7 @@ Press `e` on a card. Space ticks a role, Left/Right or digits set the priority, 
 | researcher | finds things out | no |
 | reviewer | checks work | no |
 
-Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, Claude Code and Codex at 50.
+Priority is 1 to 99, and **the lowest number goes first**. Your own models start at 10, Claude Code, Codex and Antigravity at 50.
 
 If you take the lead role off a card without giving it to another, nobody does the work you ask for in Everyone until you choose a new lead (`l`).
 
@@ -115,7 +148,7 @@ Helpers do the work in their own chats, so they remember what you discussed ther
 
 - **A card's own chat:** it does what you ask, whatever its role.
 - **Everyone:** all cards answer at once. Those that aren't the lead can only look, and stay quiet if they have nothing to add. Cards also get what was said there as background the next time you write to them.
-- **While a card works,** you can write to it. Your own models and those at OpenRouter read it at their next step, Claude Code and Codex when they finish what they're doing.
+- **While a card works,** you can write to it. Your own models and those at OpenRouter read it at their next step, Claude Code, Codex and Antigravity when they finish what they're doing.
 - **If another agent is working in the project,** the card can only look, and the chat says so.
 - **[NEEDS YOU]** means a card can't go on without an answer. Write it in that chat.
 
@@ -192,7 +225,7 @@ bobs project add ~/code/shop --skills coding,code-review
 
 ## About you
 
-`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code, Codex and models at OpenRouter get it too, so it also goes to Anthropic, OpenAI, or OpenRouter and its providers.
+`bobs about "I'm Sam. Keep answers short."` tells all your agents something about you, in every project. `bobs about` shows it and `bobs about --clear` removes it. Claude Code, Codex, Antigravity and models at OpenRouter get it too, so it also goes to Anthropic, OpenAI, Google, or OpenRouter and its providers.
 
 ## Starting by itself
 
@@ -209,7 +242,7 @@ In a project's folder, run `bobs import` with the folder of your Python copy, su
 | | |
 |---|---|
 | Projects | those that aren't in your list yet |
-| Cards | those you don't have yet. Not the ones that need a key or `https://`, or reach a model through Claude Code; it says what to do instead |
+| Cards | those you don't have yet. Not the ones that need a key or `https://`, or reach a model through Claude Code; it says what to do instead. A limit on answers (`max_tokens`) comes along |
 | Roles and priorities | for this project |
 | Your name and "about you" | for [all agents](#about-you) |
 | Lessons | you choose which become part of this project's [memory](#memory) |
@@ -243,7 +276,7 @@ bobs shutdown
 
 ## Limits
 
-A run of one agent ends after 2 hours. For your own models, one command can take up to 10 minutes and a run up to 250 steps.
+A run of one agent ends after 2 hours. For your own models, one command can take up to 10 minutes, a run up to 250 steps, and one answer can be up to 16 MB.
 
 A job's plan has at most 12 steps. A memory note, and what you say about yourself, can be up to 1,000 characters.
 
@@ -269,8 +302,13 @@ In your projects, only the memory is stored, and in this repo only the shared sk
 | `bobs: command not found` | use `./target/release/bobs` in the `rust` folder, or run `./install.sh` there: see the [install steps](../README.md#install) |
 | A model server isn't found | is it running, on one of the ports above, over `http://` and without a key? Otherwise type its address |
 | "claude isn't installed", but it is | add it with `--program` and the full path |
-| Claude Code or Codex fails | run `claude` or `codex` by itself once and sign in |
-| A model at OpenRouter fails | `bobs doctor` says whether the key works. "Out of usage" means that your credits or the key's limit are gone |
+| Claude Code, Codex or Antigravity fails | run `claude`, `codex` or `agy` by itself once and sign in |
+| A model at OpenRouter fails | `bobs doctor` says whether the key works. "Out of usage" means that your credits or a limit that you set there are gone |
+| Antigravity "wasn't allowed to do something" | it wanted to go outside its sandbox or the project. It goes on without that, and says in its answer what it couldn't do |
+| "`.agents` is a link" (or `.bobs`, `.agent`, `_agents`, `_agent`) | an agent could swap a link for a folder with its own hooks or notes. Put a real folder there, or let it only look |
+| "`.agents` is locked by another program" | something in the project has locked that folder. `lsof .agents` shows what |
+| "Can't be protected, because the project's folder is read-only" | an agent could make it writable, and then `.agents` too. Make it writable yourself, or let it only look |
+| "There are too many git repos in this project" | Antigravity gets a rule for each, and there's no room for more than about a thousand. Add a smaller folder as the project |
 | "The sandbox can't start" | `bobs doctor` says why. On Ubuntu, see the [install steps](../README.md#install) |
 | Agents fail in a project that's been moved or deleted | `bobs doctor` finds it. Take it off the list with `r`, and add it again from its new place |
 | An older version is still working | wait until it's done, or `bobs shutdown` |

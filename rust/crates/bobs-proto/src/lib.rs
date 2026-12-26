@@ -25,7 +25,10 @@ use std::collections::BTreeMap;
 
 /// Goes up when a client and a daemon can no longer understand each other. `Status` with its `protocol`, `build` and
 /// `running`, and `Shutdown`, have to stay as they are, because that's how a new version replaces an old one.
-pub const PROTOCOL: u32 = 7;
+///
+/// 10: a card without `max_tokens` has no limit on its answers. Before, that meant 8,000, and an older daemon writes it down.
+/// 11: a card can be [`CardKind::OpenRouter`].
+pub const PROTOCOL: u32 = 11;
 
 /// The chat with all cards of a project at once. No card can have this name.
 pub const EVERYONE: &str = "everyone";
@@ -166,8 +169,11 @@ pub enum CardKind {
     ClaudeCode(Subscription),
     /// Codex, on the owner's own plan. It works in its own sandbox.
     Codex(Subscription),
-    /// A model at OpenRouter, paid from the owner's credits. Its commands always run in the sandbox.
-    OpenRouter(OpenRouter),
+    /// Google's Antigravity CLI, on the owner's own plan. It works in its own sandbox.
+    Antigravity(Subscription),
+    /// A model at OpenRouter, paid from the owner's credits. Its commands always run in the sandbox. Boxed, as it has more settings
+    /// than the others.
+    OpenRouter(Box<OpenRouter>),
 }
 
 impl Card {
@@ -178,8 +184,37 @@ impl Card {
             CardKind::ModelServer(s) => s.model.clone(),
             CardKind::ClaudeCode(s) => with("Claude Code", s),
             CardKind::Codex(s) => with("Codex", s),
+            CardKind::Antigravity(s) => with("Antigravity", s),
             CardKind::OpenRouter(s) => format!("OpenRouter, {}", s.model),
         }
+    }
+}
+
+impl CardKind {
+    /// The same card on another model. Everything else that the owner set stays, as far as it fits.
+    pub fn with_model(&self, offer: &ModelOffer) -> Result<Self, String> {
+        let own = |s: &Subscription| Subscription { model: offer.model.clone(), program: s.program.clone() };
+        Ok(match self {
+            CardKind::ClaudeCode(s) => CardKind::ClaudeCode(own(s)),
+            CardKind::Codex(s) => CardKind::Codex(own(s)),
+            CardKind::Antigravity(s) => CardKind::Antigravity(own(s)),
+            // What another model can take is filled in again, as for a new card.
+            CardKind::OpenRouter(s) => CardKind::OpenRouter(Box::new(OpenRouter {
+                model: offer.model.clone().ok_or("say which model")?,
+                context: offer.context.unwrap_or(0),
+                vision: false,
+                ..(**s).clone()
+            })),
+            CardKind::ModelServer(old) => {
+                let url = offer.url.as_deref().unwrap_or(&old.url);
+                let model = offer.model.clone().ok_or("say which model")?;
+                let mut new = ModelServer::choose(url, &[Offered { model, context: offer.context }], None, None)?;
+                new.max_tokens = old.max_tokens.map(|most| most.min(new.context / 2));
+                // Another model may not be able to look at images.
+                new.vision = old.vision && old.model == new.model && old.is_at(url);
+                CardKind::ModelServer(new)
+            }
+        })
     }
 }
 
@@ -204,10 +239,10 @@ pub struct OpenRouter {
     pub context: u64,
     #[serde(default)]
     pub vision: bool,
-    /// The longest single answer. It's filled in like the context.
-    #[serde(default)]
-    pub max_tokens: u64,
-    /// The only providers that may run it, by OpenRouter's names. Without any, all that don't keep what they're sent.
+    /// The longest single answer, as for a [`ModelServer`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// The only providers that may run it, by OpenRouter's names. Without any, all that OpenRouter counts as keeping nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub providers: Vec<String>,
     /// How hard it thinks, such as `high`. Without it, the model's own default.
@@ -227,11 +262,18 @@ pub struct ModelServer {
     pub context: u64,
     #[serde(default)]
     pub vision: bool,
-    #[serde(default = "default_max_tokens")]
-    pub max_tokens: u64,
+    /// The longest single answer. Without a limit, bobs watches for answers that only repeat themselves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
 }
 
 impl ModelServer {
+    /// Whether that's the address of this server.
+    pub fn is_at(&self, url: &str) -> bool {
+        let plain = |url: &str| url.trim_end_matches('/').replace("//localhost", "//127.0.0.1");
+        plain(&self.url) == plain(url)
+    }
+
     /// Settings for one of the models a server has. With only one, it doesn't need naming.
     pub fn choose(url: &str, models: &[Offered], model: Option<&str>, context: Option<u64>) -> Result<Self, String> {
         let names = || models.iter().map(|m| m.model.as_str()).collect::<Vec<_>>().join(", ");
@@ -242,8 +284,7 @@ impl ModelServer {
             (None, _) => return Err(format!("say which model: {}", names())),
         };
         let context = context.or(found.context).ok_or("the server doesn't say how much context the model has, so you have to")?;
-        let max_tokens = max_tokens_for(context);
-        Ok(ModelServer { url: url.into(), model: found.model.clone(), context, vision: false, max_tokens })
+        Ok(ModelServer { url: url.into(), model: found.model.clone(), context, vision: false, max_tokens: None })
     }
 
     pub fn short_name(&self) -> String {
@@ -256,15 +297,6 @@ pub fn short_name(model: &str) -> String {
     let last = model.rsplit('/').next().unwrap_or_default().to_lowercase();
     let name: String = last.chars().skip_while(|c| !c.is_ascii_lowercase()).take_while(char::is_ascii_lowercase).take(32).collect();
     if name.is_empty() { "model".into() } else { name }
-}
-
-/// The longest single answer to ask for, unless the owner says otherwise.
-pub fn max_tokens_for(context: u64) -> u64 {
-    default_max_tokens().min(context / 4)
-}
-
-fn default_max_tokens() -> u64 {
-    8000
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -288,6 +320,15 @@ pub enum Request {
     },
     AddCard {
         card: Card,
+    },
+    /// Have a card run on something else of the same kind, such as another model. Its chats and roles stay.
+    ChangeCard {
+        card: String,
+        kind: CardKind,
+    },
+    /// Which models a card could have.
+    CardModels {
+        card: String,
     },
     RemoveCard {
         card: String,
@@ -430,6 +471,9 @@ pub enum Reply {
     Found {
         found: Vec<Found>,
     },
+    CardModels {
+        offers: Vec<ModelOffer>,
+    },
     Skill {
         skill: SkillInfo,
         files: Vec<SkillFile>,
@@ -460,12 +504,35 @@ pub enum Reply {
     Alive,
 }
 
+/// A model that a card could have.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelOffer {
+    /// What to ask for. None is a command-line agent's own default.
+    pub model: Option<String>,
+    /// What people call it.
+    pub name: String,
+    pub about: String,
+    /// The server that has it, and how much context it has there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+}
+
+impl Offered {
+    /// The same for a card that's there already.
+    pub fn at(self, url: &str) -> ModelOffer {
+        ModelOffer { name: self.model.clone(), model: Some(self.model), about: String::new(), url: Some(url.into()), context: self.context }
+    }
+}
+
 /// Something on this computer that a card could run on.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum Found {
     ClaudeCode,
     Codex,
+    Antigravity,
     Model {
         url: String,
         #[serde(flatten)]
@@ -612,8 +679,8 @@ mod tests {
         let offered = |model: &str, context| Offered { model: model.into(), context };
         let one = [offered("Qwen/Qwen3.5-122b", Some(131_072))];
         let server = ModelServer::choose("http://x/v1", &one, None, None).unwrap();
-        assert_eq!((server.context, server.max_tokens, server.short_name().as_str()), (131_072, 8000, "qwen"));
-        assert_eq!(ModelServer::choose("u", &one, None, Some(4000)).unwrap().max_tokens, 1000);
+        assert_eq!((server.context, server.max_tokens, server.short_name().as_str()), (131_072, None, "qwen"));
+        assert_eq!(ModelServer::choose("u", &one, None, Some(4000)).unwrap().context, 4000);
         let two = [offered("a", None), offered("b", None)];
         assert!(ModelServer::choose("u", &two, None, None).unwrap_err().contains("a, b"));
         assert!(ModelServer::choose("u", &two, Some("b"), None).unwrap_err().contains("context"));
@@ -625,10 +692,41 @@ mod tests {
         let text = r#"{"name":"qwen","kind":"model_server","url":"http://127.0.0.1:8001/v1","model":"q","context":131072}"#;
         let card: Card = json::from_str(text).unwrap();
         let CardKind::ModelServer(server) = &card.kind else { panic!("{card:?}") };
-        assert_eq!((server.max_tokens, server.vision), (8000, false));
+        assert_eq!((server.max_tokens, server.vision), (None, false));
         assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
         let card: Card = json::from_str(r#"{"name":"llama","kind":"open_router","model":"acme/llama-9b"}"#).unwrap();
         assert_eq!(card.runs_on(), "OpenRouter, acme/llama-9b");
         assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
+    }
+
+    #[test]
+    fn another_model_at_openrouter_keeps_what_the_owner_chose() {
+        let providers = vec!["acme/us".to_string()];
+        let settings =
+            OpenRouter { model: "acme/llama-9b".into(), context: 9_000, vision: true, max_tokens: Some(4_000), ..OpenRouter::default() };
+        let old = CardKind::OpenRouter(Box::new(OpenRouter { providers: providers.clone(), effort: Some("high".into()), ..settings }));
+        let offer = ModelOffer { model: Some("acme/tiny".into()), ..ModelOffer::default() };
+        let CardKind::OpenRouter(new) = old.with_model(&offer).unwrap() else { panic!() };
+        // Who may see the work must never change by itself. What the model can take is open again.
+        assert_eq!((new.model.as_str(), new.providers, new.effort.as_deref()), ("acme/tiny", providers, Some("high")));
+        assert_eq!((new.context, new.vision, new.max_tokens), (0, false, Some(4_000)));
+        assert!(old.with_model(&ModelOffer::default()).is_err(), "it has no default model");
+    }
+
+    #[test]
+    fn a_limit_stays_with_its_card_and_none_stays_none() {
+        // What the versions before this one wrote.
+        let text = r#"{"name":"qwen","kind":"model_server","url":"http://x/v1","model":"q","context":131072,"max_tokens":8000}"#;
+        let old: Card = json::from_str(text).unwrap();
+        let limit = |kind: &CardKind, context| {
+            let offer = ModelOffer { model: Some("other".into()), context: Some(context), ..ModelOffer::default() };
+            let CardKind::ModelServer(new) = kind.with_model(&offer).unwrap() else { panic!() };
+            new.max_tokens
+        };
+        assert_eq!((limit(&old.kind, 32_768), limit(&old.kind, 8_192)), (Some(8_000), Some(4_096)));
+        let new = ModelServer::choose("http://x/v1", &[Offered { model: "q".into(), context: Some(131_072) }], None, None).unwrap();
+        let new = CardKind::ModelServer(new);
+        assert_eq!((limit(&new, 32_768), limit(&new, 8_192)), (None, None));
+        assert!(!json::to_string(&new).unwrap().contains("max_tokens"));
     }
 }

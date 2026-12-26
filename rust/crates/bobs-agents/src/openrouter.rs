@@ -7,7 +7,7 @@
 use crate::program::find;
 use bobs_models::{Answer, Ask, Error, Model, Piece, read_answer, refusal};
 use bobs_proto::json::{self, Value, json};
-use bobs_proto::{Hook, Stop, max_tokens_for};
+use bobs_proto::{Hook, Stop};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -63,9 +63,8 @@ impl<'a> OpenRouter<'a> {
         let smallest = |field: &str| ours.iter().filter_map(|e| e[field].as_u64()).filter(|n| *n > 0).min();
         if done.context == 0 {
             done.context = smallest("context_length").ok_or("OpenRouter doesn't say how much context it has, so you have to")?;
-        }
-        if done.max_tokens == 0 {
-            done.max_tokens = max_tokens_for(done.context).min(smallest("max_completion_tokens").unwrap_or(u64::MAX));
+            // The owner couldn't know what a limit had to fit, or set it for another model.
+            done.max_tokens = done.max_tokens.map(|most| most.min(done.context / 2));
         }
         done.vision |= about["architecture"]["input_modalities"].as_array().is_some_and(|all| all.iter().any(|m| m == "image"));
         Ok(done)
@@ -108,9 +107,12 @@ impl<'a> OpenRouter<'a> {
             provider["only"] = json!(self.settings.providers);
         }
         let mut body = json!({
-            "model": self.settings.model, "messages": ask.messages, "max_tokens": ask.max_tokens,
+            "model": self.settings.model, "messages": ask.messages,
             "stream": true, "usage": {"include": true}, "provider": provider,
         });
+        if let Some(most) = ask.max_tokens {
+            body["max_tokens"] = most.into();
+        }
         if ask.tools.as_array().is_some_and(|t| !t.is_empty()) {
             body["tools"] = ask.tools.clone();
         }

@@ -11,6 +11,7 @@ mod keys;
 mod model;
 mod screen;
 mod skills;
+mod swap;
 mod system;
 mod term;
 mod text;
@@ -76,7 +77,10 @@ pub fn run(daemon: Arc<dyn Daemon>, project: Option<String>, folder: Option<Stri
                     thread::spawn(move || drop(tell.send(Msg::Pasted(clipboard::read(selected)))));
                 }
                 // This one can take a moment, and nothing else should wait for it.
-                Do::Ask(request @ (Request::Discover | Request::OfferSkills { .. }), purpose) => {
+                Do::Ask(
+                    request @ (Request::Discover | Request::OfferSkills { .. } | Request::CardModels { .. } | Request::Models { .. }),
+                    purpose,
+                ) => {
                     let (daemon, tell) = (daemon.clone(), tell.clone());
                     thread::spawn(move || drop(tell.send(Msg::Answer(purpose, daemon.ask(&request)))));
                 }

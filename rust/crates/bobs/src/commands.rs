@@ -4,8 +4,8 @@ use crate::client::{Client, Replies};
 use crate::show::Show;
 use crate::{about, daemon, doctor, import, jobs, key, service, skills};
 use bobs_proto::{
-    Card, CardKind, EndState, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat, Subscription, What,
-    printable, short_name,
+    Card, CardKind, EndState, ModelOffer, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat,
+    Subscription, What, printable, short_name,
 };
 use bobs_store::Paths;
 use std::path::Path;
@@ -23,13 +23,17 @@ bobs - AI agents that work on your projects
   bobs projects                      list them
   bobs card add claude [NAME]        add Claude Code, on your own plan
   bobs card add codex [NAME]         add Codex, on your own plan
+  bobs card add antigravity [NAME]   add Google's Antigravity CLI (agy), on your own plan
        [--model M] [--program PATH]
   bobs card add openrouter [NAME]    add a model at OpenRouter, paid from your credits
        --model M [--providers A,B]   only these providers may run it
-       [--effort E] [--context N] [--max-tokens N] [--program PATH]
+       [--effort E] [--context N] [--vision] [--max-tokens N] [--program PATH]
   bobs card add URL [NAME]           add a model server, such as http://127.0.0.1:8001/v1
-       [--model M] [--context N] [--max-tokens N] [--vision]
+       [--model M] [--context N] [--vision]
+       [--max-tokens N]              cut answers off there, instead of watching for repeats
   bobs card remove NAME
+  bobs model CARD [MODEL]            the models it can have, or swap to one; 'default' is the agent's own
+       [--context N] [--vision]      for a model server's or OpenRouter's
   bobs cards                         list them
   bobs key openrouter                save your OpenRouter key; --clear removes it
   bobs roles [--project P]           what each card does in a project
@@ -93,6 +97,7 @@ pub fn run(arguments: &[String]) -> Done {
         ("project", Some("remove")) => simple(paths, &rest[1..], |project| Request::RemoveProject { project })?,
         ("card", Some("add")) => add_card(paths, &rest[1..])?,
         ("card", Some("remove")) => simple(paths, &rest[1..], |card| Request::RemoveCard { card })?,
+        ("model", _) => model(paths, rest)?,
         ("roles", _) => roles(paths, rest)?,
         ("role", _) => role(paths, rest)?,
         ("projects", None) => {
@@ -102,10 +107,11 @@ pub fn run(arguments: &[String]) -> Done {
         }
         ("cards", None) => {
             for c in overview(&Client::start(paths)?)?.cards {
+                let limit = |most: Option<u64>| most.map_or(String::new(), |most| format!(", answers cut off at {most}"));
                 let place = match &c.card.kind {
-                    CardKind::ModelServer(s) => format!(" at {}, {} tokens of context", s.url, s.context),
-                    CardKind::OpenRouter(s) => format!(", {} tokens of context", s.context),
-                    CardKind::ClaudeCode(_) | CardKind::Codex(_) => String::new(),
+                    CardKind::ModelServer(s) => format!(" at {}, {} tokens of context{}", s.url, s.context, limit(s.max_tokens)),
+                    CardKind::OpenRouter(s) => format!(", {} tokens of context{}", s.context, limit(s.max_tokens)),
+                    CardKind::ClaudeCode(_) | CardKind::Codex(_) | CardKind::Antigravity(_) => String::new(),
                 };
                 println!("{}  {}{}", c.card.name, printable(&c.card.runs_on()), printable(&place));
             }
@@ -241,6 +247,52 @@ fn roles(paths: Paths, arguments: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// List the models a card can have, or give it one.
+fn model(paths: Paths, arguments: &[String]) -> Result<(), String> {
+    let given = Given::read(arguments, &["context"], &["vision"])?;
+    given.no_more(2)?;
+    let name = given.rest.first().ok_or("which card? `bobs cards` lists them")?;
+    let client = Client::start(paths)?;
+    let all = overview(&client)?;
+    let card = &all.cards.iter().find(|c| c.card.name == *name).ok_or(format!("there's no card called {name}"))?.card;
+    let (server, router) = (matches!(card.kind, CardKind::ModelServer(_)), matches!(card.kind, CardKind::OpenRouter(_)));
+    if !server && !router && (given.flag("vision") || given.value("context").is_some()) {
+        return Err("--context and --vision are for model servers and OpenRouter".into());
+    }
+    let offers = || match client.ask(&Request::CardModels { card: name.clone() })? {
+        Reply::CardModels { offers } => Ok(offers),
+        _ => Err("the daemon gave a strange answer".to_string()),
+    };
+    let Some(wanted) = given.rest.get(1) else {
+        println!("{name} runs on {}. It could have:", printable(&card.runs_on()));
+        for o in offers()? {
+            let size = o.context.map(|c| format!("{c} tokens of context")).unwrap_or_default();
+            let shown = if o.model.as_ref() == Some(&o.name) { "" } else { &o.name };
+            let about: Vec<_> =
+                [shown, &o.about, o.url.as_deref().unwrap_or_default(), &size].into_iter().filter(|t| !t.is_empty()).collect();
+            println!("  {}  {}", printable(o.model.as_deref().unwrap_or("default")), printable(&about.join(", ")));
+        }
+        return Ok(());
+    };
+    let mut offer = if server {
+        let found = offers()?.into_iter().find(|o| o.model.as_ref() == Some(wanted));
+        found.ok_or(format!("no server here has {wanted}; `bobs model {name}` lists what there is"))?
+    } else {
+        // The agent itself says if it doesn't know this one. New ones aren't always listed.
+        ModelOffer { model: Some(wanted.clone()).filter(|m| m != "default"), ..ModelOffer::default() }
+    };
+    offer.context = given.number("context")?.or(offer.context);
+    let mut kind = card.kind.with_model(&offer)?;
+    match &mut kind {
+        CardKind::ModelServer(s) => s.vision |= given.flag("vision"),
+        CardKind::OpenRouter(s) => s.vision |= given.flag("vision"),
+        CardKind::ClaudeCode(_) | CardKind::Codex(_) | CardKind::Antigravity(_) => {}
+    }
+    client.ask(&Request::ChangeCard { card: name.clone(), kind: kind.clone() })?;
+    println!("{name} now runs on {}", printable(&Card { kind, ..card.clone() }.runs_on()));
+    Ok(())
+}
+
 fn role(paths: Paths, arguments: &[String]) -> Result<(), String> {
     let given = Given::read(arguments, &["project", "priority"], &[])?;
     given.no_more(2)?;
@@ -302,12 +354,13 @@ fn add_project(paths: Paths, arguments: &[String]) -> Result<(), String> {
 fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
     let given = Given::read(arguments, &["model", "context", "max-tokens", "program", "providers", "effort"], &["vision"])?;
     given.no_more(2)?;
-    let what = given.rest.first().ok_or("add what? claude, codex, openrouter or a server's address")?;
+    let what = given.rest.first().ok_or("add what? claude, codex, antigravity, openrouter or a server's address")?;
     let client = Client::start(paths)?;
     let own = || Subscription { model: given.value("model").map(Into::into), program: given.value("program").map(Into::into) };
     let (name, kind) = match what.as_str() {
         "claude" => ("claude".into(), CardKind::ClaudeCode(own())),
         "codex" => ("codex".into(), CardKind::Codex(own())),
+        "antigravity" | "agy" => ("antigravity".into(), CardKind::Antigravity(own())),
         "openrouter" => {
             let model = given.value("model").ok_or("say which model: --model qwen/qwen3.5-122b")?;
             let providers = given.value("providers").unwrap_or_default().split(',').map(str::trim).filter(|p| !p.is_empty());
@@ -315,12 +368,12 @@ fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
                 model: model.into(),
                 context: given.number("context")?.unwrap_or(0),
                 vision: given.flag("vision"),
-                max_tokens: given.number("max-tokens")?.unwrap_or(0),
+                max_tokens: given.number("max-tokens")?,
                 providers: providers.map(Into::into).collect(),
                 effort: given.value("effort").map(Into::into),
                 program: given.value("program").map(Into::into),
             };
-            (short_name(model), CardKind::OpenRouter(settings))
+            (short_name(model), CardKind::OpenRouter(Box::new(settings)))
         }
         url => {
             let Reply::Models { models } = client.ask(&Request::Models { url: url.into() })? else {
@@ -328,7 +381,7 @@ fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
             };
             let mut server = ModelServer::choose(url, &models, given.value("model"), given.number("context")?)?;
             server.vision = given.flag("vision");
-            server.max_tokens = given.number("max-tokens")?.unwrap_or(server.max_tokens);
+            server.max_tokens = given.number("max-tokens")?;
             (server.short_name(), CardKind::ModelServer(server))
         }
     };

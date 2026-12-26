@@ -374,7 +374,8 @@ fn an_idle_daemon_of_another_build_is_replaced() {
     assert_ne!(daemon_of(&f), old);
 }
 
-/// A daemon that speaks an older protocol, and answers `Status` with this list of what's running.
+/// A daemon that speaks an older protocol, and answers `Status` with this list of what's running. One with 9 gives a card
+/// without a limit on its answers the old one back.
 fn old_daemon(f: &Fixture, running: &'static str) -> Receiver<()> {
     let (stopped, told) = channel();
     f.ok(&["shutdown"]);
@@ -385,7 +386,7 @@ fn old_daemon(f: &Fixture, running: &'static str) -> Receiver<()> {
         for stream in listener.incoming().flatten() {
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
-            let reply = format!(r#"{{"is":"status","protocol":1,"version":"0","build":"old","running":{running}}}"#);
+            let reply = format!(r#"{{"is":"status","protocol":9,"version":"0","build":"old","running":{running}}}"#);
             let stop = line.contains("shutdown");
             let _ = (&stream).write_all((if stop { r#"{"is":"ok"}"#.into() } else { reply } + "\n").as_bytes());
             if stop {
@@ -404,7 +405,7 @@ fn a_daemon_with_an_older_protocol_is_replaced_too() {
     old.recv_timeout(Duration::from_secs(5)).expect("it was never asked to stop");
     // Its work isn't cut off, but you can choose to.
     let old = old_daemon(&f, r#"[{"unknown":"shape"}]"#);
-    assert!(f.fails(&["projects"]).contains("still working"));
+    assert!(f.fails(&["projects"]).contains("can't talk to it"));
     f.ok(&["shutdown"]);
     old.recv_timeout(Duration::from_secs(5)).expect("it was never asked to stop");
     assert!(f.ok(&["projects"]).contains("shop"));
@@ -762,11 +763,12 @@ fn the_python_versions_things_come_over_once_you_say_so() {
         fs::create_dir_all(old.join(path).parent().unwrap()).unwrap();
         fs::write(old.join(path), text).unwrap();
     };
-    let server = format!(r#"{{"harness": "openai_api", "url": "http://{}/v1", "model": "pretend"}}"#, f._server.address());
+    let server =
+        format!(r#"{{"harness": "openai_api", "url": "http://{}/v1", "model": "pretend", "max_tokens": 4000}}"#, f._server.address());
     put("cards/qwen.json", r#"{"harness": "claude_code", "settings": "~/x.json", "roles": ["lead", "reviewer"], "priority": 7}"#);
     put("cards/bob.json", &server);
     put("cards/zed.json", r#"{"harness": "claude_code", "settings": "~/x.json"}"#);
-    put("cards/agy.json", r#"{"harness": "antigravity"}"#);
+    put("cards/agy.json", r#"{"harness": "something_else"}"#);
     put("config.json", r#"{"owner": "Sam", "about_owner": "Likes tea."}"#);
     put(
         "data/lessons/LESSONS.md",
@@ -787,7 +789,8 @@ fn the_python_versions_things_come_over_once_you_say_so() {
     for want in ["qwen: you have a card", "zed: not brought over", "agy: not brought over", "1 taken over", "3 files copied"] {
         assert!(shown.contains(want), "{want}: {shown}");
     }
-    assert!(f.ok(&["cards"]).contains("bob  pretend"));
+    let cards = f.ok(&["cards"]);
+    assert!(cards.contains("bob  pretend") && cards.contains("cut off at 4000"), "{cards}");
     assert!(f.ok(&["roles"]).contains("qwen  lead, reviewer  priority 7"), "{}", f.ok(&["roles"]));
     let memory = f.ok(&["memory"]);
     assert!(memory.contains("Second one.") && !memory.contains("First."));
@@ -845,4 +848,77 @@ fn the_service_starts_the_daemon_and_leaves_other_copies_alone() {
     // Approved skills are locked.
     Command::new("chmod").args(["-R", "u+w"]).arg(&top).status().unwrap();
     fs::remove_dir_all(&top).unwrap();
+}
+
+#[test]
+fn a_limit_is_kept_shown_and_checked() {
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    let url = format!("http://{}/v1", f._server.address());
+    f.ok(&["card", "add", &url, "limited", "--max-tokens", "8000"]);
+    for (name, limit) in [("over", "20000"), ("zero", "0"), ("word", "many")] {
+        assert!(f.fails(&["card", "add", &url, name, "--max-tokens", limit]).contains("max"), "{name}");
+    }
+    let cards = f.ok(&["cards"]);
+    let line = |name: &str| cards.lines().find(|l| l.starts_with(name)).unwrap_or_else(|| panic!("no {name} in {cards}"));
+    assert!(line("limited").contains("32000 tokens of context, answers cut off at 8000"), "{cards}");
+    assert!(line("qwen").ends_with("32000 tokens of context"), "{cards}");
+    assert_eq!(cards.lines().count(), 2, "{cards}");
+}
+
+#[test]
+fn a_card_gets_another_model_and_keeps_its_chat() {
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    let program = f.top.join("claude");
+    // Its first turn waits for a file, so there's time to swap while it works.
+    let script = r#"#!/bin/bash
+if [[ "$*" == *--input-format* ]]; then
+  echo '{"response":{"response":{"models":[{"value":"default","displayName":"Default"},{"value":"haiku","displayName":"Haiku"}]}}}'
+  exit
+fi
+cat > /dev/null
+echo "$@" | grep -oE -- '--(model|resume) [^ ]+' | tr '\n' ' ' >> src/turns
+echo >> src/turns
+echo '{"type":"system","subtype":"init","session_id":"s-1"}'
+for i in $(seq 200); do [ -e src/go ] && break; sleep 0.02; done
+echo '{"type":"result","subtype":"success","result":"done"}'
+"#;
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let program = program.to_str().unwrap();
+    f.ok(&["card", "add", "claude", "opus", "--model", "opus", "--program", program]);
+    let list = f.ok(&["model", "opus"]);
+    assert!(
+        list.contains("runs on Claude Code, opus") && list.contains("  haiku  Haiku\n") && list.contains("  default  Default\n"),
+        "{list}"
+    );
+
+    f.ok(&["send", "opus", "--detach", "one"]);
+    let turns = || fs::read_to_string(f.top.join("shop/src/turns")).unwrap_or_default();
+    let end = Instant::now() + Duration::from_secs(5);
+    while turns().lines().count() == 0 {
+        assert!(Instant::now() < end, "it never began");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(f.ok(&["model", "opus", "haiku"]).contains("Claude Code, haiku"));
+    f.ok(&["send", "opus", "--detach", "two"]);
+    fs::write(f.top.join("shop/src/go"), "").unwrap();
+    while turns().lines().count() < 2 {
+        assert!(Instant::now() < end, "it never read the second message: {}", turns());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    f.ok(&["model", "opus", "default"]);
+    while f.ok(&["status"]).contains("opus") {
+        assert!(Instant::now() < end, "it never ended");
+    }
+    f.ok(&["send", "opus", "three"]);
+    assert_eq!(turns(), "--model opus \n--model haiku --resume s-1 \n--resume s-1 \n");
+    // The program is still the one that was chosen, and it can't become another kind of agent.
+    assert!(fs::read_to_string(f.top.join("home/config/cards.json")).unwrap().contains(program));
+
+    // A model server's list has what it really offers.
+    assert!(f.ok(&["model", "qwen"]).contains("  pretend  http://127.0.0.1:"));
+    assert!(f.fails(&["model", "qwen", "other"]).contains("no server here has other"));
+    f.ok(&["model", "qwen", "pretend", "--context", "16000", "--vision"]);
+    assert!(f.ok(&["cards"]).contains("16000 tokens"));
+    assert!(f.fails(&["model", "nobody"]).contains("no card called nobody"));
 }

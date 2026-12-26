@@ -112,6 +112,12 @@ fn serve(board: &Board, stream: &UnixStream) -> io::Result<bool> {
                 board.check_servers();
                 done
             }
+            Request::ChangeCard { card, kind } => {
+                let done = ok(board.change_card(&card, kind));
+                board.check_servers();
+                done
+            }
+            Request::CardModels { card } => board.card_models(&card).map(|offers| Reply::CardModels { offers }),
             Request::RemoveCard { card } => ok(board.remove_card(&card)),
             Request::SetSeat { project, card, seat } => ok(board.set_seat(&project, &card, seat)),
             Request::SwitchCard { project, card, on } => ok(board.switch_card(&project, &card, on)),
