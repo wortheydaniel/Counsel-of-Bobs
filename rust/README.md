@@ -96,7 +96,7 @@ What each kind of agent can reach:
 - What agents remember goes to every agent in that project, Claude Code too. A model of your own could pick up something bad from the internet and write it there, so look at the memory (`m`) now and then.
 - Git hooks and settings are protected from Antigravity and your own models in repos that exist when a run starts. You get a note if your own model makes a new repo, but not if Antigravity does.
 - Antigravity starts the hooks and servers that it finds in a project's `.agents`, `.agent`, `_agents` and `_agent`, and those aren't in its sandbox. So neither it nor your own models can write there, or in the project's memory (`.bobs`). bobs doesn't stop Codex and Claude Code from doing that. If hooks of yours run a script from somewhere else in the project, they can still change that script.
-- Those five folders are always there while Antigravity or a model of your own works in a project, and the empty ones go away after that. So a tool that wants an empty folder can't use a new project's own folder then, and an agent that switches to another git branch can't update what's in them.
+- Those five folders are always there while Antigravity or a model of your own works in a project. The ones that bobs made go away after that if they're empty. So a tool that wants an empty folder can't use a new project's own folder then, and an agent that switches to another git branch can't update what's in them.
 
 ## Not there yet
 

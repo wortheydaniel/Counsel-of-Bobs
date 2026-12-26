@@ -269,8 +269,9 @@ In your projects, only the memory is stored, and in this repo only the shared sk
 | Claude Code, Codex or Antigravity fails | run `claude`, `codex` or `agy` by itself once and sign in |
 | Antigravity "wasn't allowed to do something" | it wanted to go outside its sandbox or the project. It goes on without that, and says in its answer what it couldn't do |
 | "`.agents` is a link" (or `.bobs`, `.agent`, `_agents`, `_agent`) | an agent could swap a link for a folder with its own hooks or notes. Put a real folder there, or let it only look |
-| "The project's folder is read-only" | an agent could make it writable, and then `.agents` too. Make it writable yourself, or let it only look |
-| "Too many git repos in this project" | Antigravity gets a rule for each, and there's no room for more than about a thousand. Add a smaller folder as the project |
+| "`.agents` is locked by another program" | something in the project has locked that folder. `lsof .agents` shows what |
+| "Can't be protected, because the project's folder is read-only" | an agent could make it writable, and then `.agents` too. Make it writable yourself, or let it only look |
+| "There are too many git repos in this project" | Antigravity gets a rule for each, and there's no room for more than about a thousand. Add a smaller folder as the project |
 | "The sandbox can't start" | `bobs doctor` says why. On Ubuntu, see the [install steps](../README.md#install) |
 | Agents fail in a project that's been moved or deleted | `bobs doctor` finds it. Take it off the list with `r`, and add it again from its new place |
 | An older version is still working | wait until it's done, or `bobs shutdown` |

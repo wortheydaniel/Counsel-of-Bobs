@@ -162,6 +162,33 @@ fn folders_that_reach_other_agents_are_there_until_the_last_run_ends() {
 }
 
 #[test]
+fn only_a_folder_that_it_made_itself_is_removed() {
+    let temp = Temp::new();
+    let project = temp.0.join("project");
+    let folder = project.join(".agents");
+    let closed = Closed::new(&project).unwrap();
+    assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o7777, 0o1700, "others can write in it");
+    // The owner puts another one in its place meanwhile.
+    fs::remove_dir(&folder).unwrap();
+    fs::DirBuilder::new().mode(0o1755).create(&folder).unwrap();
+    drop(closed);
+    assert!(folder.exists() && !project.join(".agent").exists());
+}
+
+#[test]
+fn a_folder_that_something_else_has_locked_does_not_hold_it_up_for_ever() {
+    let temp = Temp::new();
+    let project = temp.0.join("project");
+    fs::create_dir(project.join("_agent")).unwrap();
+    let lock = fs::File::open(project.join("_agent")).unwrap();
+    lock.lock().unwrap();
+    let why = Closed::new(&project).unwrap_err().to_string();
+    assert!(why.contains("_agent is locked"), "{why}");
+    drop(lock);
+    assert!(Closed::new(&project).is_ok());
+}
+
+#[test]
 fn a_link_in_the_place_of_such_a_folder_is_refused() {
     for name in CLOSED {
         let temp = Temp::new();
