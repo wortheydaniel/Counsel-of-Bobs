@@ -62,9 +62,11 @@ fn kind(on: &str, found: &[Found]) -> Result<CardKind, String> {
             Found::Codex if first == "codex" => return Ok(CardKind::Codex(own)),
             Found::Antigravity if first == "antigravity" => return Ok(CardKind::Antigravity(own)),
             Found::Model { url, offered } if words.contains(&url.as_str()) && words.contains(&offered.model.as_str()) => {
-                // An ADD line can't say how much context to give it, so a model that doesn't say is the owner's to add.
-                let kind = ModelServer::choose(url, std::slice::from_ref(offered), None, None)
-                    .map_err(|why| format!("{why}; your owner has to add a card on it with `bobs card add`"))?;
+                // If the server doesn't say how much context it has, the owner does, and it's the last word.
+                let context = words.last().filter(|_| offered.context.is_none() && words.len() > 2).and_then(|n| n.parse().ok());
+                let kind = ModelServer::choose(url, std::slice::from_ref(offered), None, context).map_err(|_| {
+                    format!("the server doesn't say how much context {} has; ask your owner and write it last", offered.model)
+                })?;
                 return Ok(CardKind::ModelServer(kind));
             }
             _ => {}

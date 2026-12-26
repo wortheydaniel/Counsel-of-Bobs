@@ -33,6 +33,10 @@ pub fn about(me: &Member, project: &Project, team: &[Member], everyone: bool, ch
         }
         return out;
     }
+    // In the Everyone chat, the others leave this to the lead too.
+    if lead || !everyone {
+        out += &board(&me.card.kind, changes);
+    }
     let others: Vec<_> = team.iter().filter(|m| m.card.name != *name).collect();
     if !others.is_empty() {
         let list = others.iter().map(|m| format!("{} ({})", m.card.name, m.seat.names())).collect::<Vec<_>>().join(", ");
@@ -60,6 +64,26 @@ pub fn about(me: &Member, project: &Project, team: &[Member], everyone: bool, ch
         out += &hand_out(&others);
     }
     out
+}
+
+/// Where an agent is. Without this, "add another agent" is work with files to it.
+fn board(kind: &CardKind, changes: bool) -> String {
+    let how = match kind {
+        // It has the owner's own rights, so it can do what they ask. The others only have the project.
+        CardKind::ClaudeCode(_) if changes => {
+            "Do it with the `bobs` command, such as `bobs card add`; `bobs help` shows how. Never do it unasked."
+        }
+        _ => {
+            "That's for them to do, on the board: `a` adds a card, which works here right away. For the selected card, `o` switches it off \
+             in this project, or on again, and `r` removes it from all projects. The bar at the bottom of the board has more. Only tell \
+             them what they need for this."
+        }
+    };
+    format!(
+        " You work in bobs, a board where AI agents work on projects. Each agent on it is a card, and so are you. If your owner wants an \
+         agent or an AI model added here, changed or removed, that's about its card, not about files, so don't look for any. {how} An \
+         agent or a model in something you're making, such as in a program's code, is ordinary work."
+    )
 }
 
 /// What an agent is told about itself when it does a step of a job.
@@ -117,6 +141,11 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
            where files are. Leave it out if they only want something set up or changed.\n\
          - A new card needs a line before that: ADD, a name, and what it runs on, exactly as listed below. Such as: ADD helper: codex. Do \
            that only if the owner asks for it or there's no card yet that can do the work.\n\
+         - If they ask which agents or models they could add, answer that yourself: name the ones listed below. Nobody has to look for \
+           them, so it's not work for FIRST.\n\
+         - If one that they want isn't listed, say so, and never take another one in its place. They can add it themselves, with the name \
+           they like. A model at OpenRouter: `bobs card add openrouter NAME --model MODEL`, and before that `bobs key openrouter` if they \
+           haven't saved their key. One on another server: `bobs card add ADDRESS NAME --model MODEL`.\n\
          - Leave these lines out while you still have a question. Use only what's listed below.\n\n\
          Nothing is set up until bobs says so, so \
          never say that it's done. bobs asks your owner for a yes by itself if a new project's folder has files in it, if a card would be \
@@ -142,8 +171,13 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
     }
     out += "If the work needs files from elsewhere on this computer, let one lead that can open them, and have it copy them into the project.\n";
     let new: Vec<_> = facts.found.iter().filter_map(|f| on(f, facts.cards)).collect();
-    if !new.is_empty() {
+    if new.is_empty() {
+        out += "\nbobs found nothing else on this computer that a new card could run on.\n";
+    } else {
         out += &format!("\nWhat a new card could run on:\n- {}\n", new.join("\n- "));
+    }
+    if new.iter().any(|on| on.ends_with(CONTEXT)) {
+        out += "If they want one with CONTEXT, ask how many tokens of context its server loaded it with, and end its ADD line with that number.\n";
     }
     out += "\nThe skills:\n";
     let approved: Vec<_> = skills.iter().filter(|s| s.waiting.is_none()).collect();
@@ -178,6 +212,9 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
     out
 }
 
+/// Stands where the owner has to say how much context a model has, because its server doesn't.
+const CONTEXT: &str = " CONTEXT";
+
 /// What was found, in the words that the guide has to use, unless there's a card for it.
 fn on(found: &Found, cards: &[Card]) -> Option<String> {
     let have = |fits: &dyn Fn(&CardKind) -> bool| cards.iter().any(|c| fits(&c.kind));
@@ -187,7 +224,7 @@ fn on(found: &Found, cards: &[Card]) -> Option<String> {
         Found::Antigravity => ("antigravity".into(), have(&|k| matches!(k, CardKind::Antigravity(_)))),
         Found::Model { url, offered } => {
             let same = have(&|k| matches!(k, CardKind::ModelServer(s) if s.model == offered.model && s.is_at(url)));
-            (format!("{url} {}", offered.model), same)
+            (format!("{url} {}{}", offered.model, if offered.context.is_none() { CONTEXT } else { "" }), same)
         }
     };
     (!there).then_some(name)
@@ -360,6 +397,7 @@ pub fn ask(text: &str, said: &[&Said]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bobs_proto::Offered;
 
     fn usable(name: &str, path: &str) -> Usable {
         Usable { name: name.into(), description: format!("about {name} {}", "é".repeat(200)), path: path.into() }
@@ -406,5 +444,56 @@ mod tests {
         {
             assert!(text.contains(want), "{want}:\n{text}");
         }
+    }
+
+    #[test]
+    fn the_guide_knows_what_could_be_added_and_what_could_not() {
+        let told =
+            |found: &[Found]| guide("qwen", &Facts { projects: &[], cards: &[], up: &BTreeMap::new(), found, folder: None }, None, &[]);
+        let (some, none) = (told(&[Found::Codex]), told(&[]));
+        assert!(some.contains("What a new card could run on:\n- codex\n") && !some.contains("found nothing else"), "{some}");
+        assert!(none.contains("found nothing else on this computer") && !none.contains("could run on:"), "{none}");
+        for text in [some, none] {
+            assert!(text.contains("never take another one in its place") && text.contains("`bobs key openrouter`"), "{text}");
+        }
+        // The guide can't know how much context a model has if the server doesn't say.
+        let model = |model: &str, context| Found::Model { url: "http://x/v1".into(), offered: Offered { model: model.into(), context } };
+        let (says, silent) = (told(&[model("a", Some(9000))]), told(&[model("a", Some(9000)), model("b", None)]));
+        assert!(says.contains("- http://x/v1 a\n") && !says.contains("CONTEXT"), "{says}");
+        assert!(silent.contains("- http://x/v1 a\n- http://x/v1 b CONTEXT\nIf they want one with CONTEXT, ask"), "{silent}");
+    }
+
+    #[test]
+    fn agents_know_that_the_board_has_cards() {
+        let project = Project {
+            name: "shop".into(),
+            folder: "/tmp/shop".into(),
+            off: Vec::new(),
+            seats: Default::default(),
+            skills: Vec::new(),
+            skills_off: Vec::new(),
+        };
+        let cards = [CardKind::ClaudeCode(Default::default()), CardKind::Codex(Default::default())];
+        let team = cards.into_iter().zip(["one", "two"]).map(|(kind, name)| {
+            let card = Card { name: name.into(), lead: name == "one", kind };
+            Member { seat: project.seat(&card), card }
+        });
+        let team: Vec<_> = team.collect();
+        let (knows, command, keys) = ("Each agent on it is a card", "`bobs card add`", "`a` adds a card");
+        // Also when it's alone there, because that's when others are added.
+        for team in [&team[..], &team[..1]] {
+            let text = about(&team[0], &project, team, false, true, None);
+            assert!(text.contains(knows) && text.contains(command) && !text.contains(keys), "{text}");
+        }
+        // While it can only look, it can't run anything. The others never reach the board.
+        for text in [about(&team[0], &project, &team, false, false, None), about(&team[1], &project, &team, false, true, None)] {
+            assert!(text.contains(knows) && text.contains(keys) && !text.contains(command), "{text}");
+        }
+        // With everyone there, only the lead does what's asked for.
+        assert!(about(&team[0], &project, &team, true, true, None).contains(command));
+        assert!(!about(&team[1], &project, &team, true, false, None).contains(knows));
+        // From the lead or in a job it only gets work.
+        assert!(!about(&team[1], &project, &team, false, true, Some(("one", Role::Worker))).contains(knows));
+        assert!(!about_step("one", &project, StepKind::Work, true).contains(knows));
     }
 }

@@ -13,7 +13,7 @@ There are two ways to start, and `g` in the list of projects switches between th
 You: I want a small website for my garden. The texts are in ~/Documents/garden.
 ```
 
-When it's set up, the project opens by itself, unless you're typing. You can also have something changed that's there already, such as "leave codex out of shop" or "let qwen lead the blog", or have an agent added that this computer has.
+When it's set up, the project opens by itself, unless you're typing. You can also have something changed that's there already, such as "leave codex out of shop" or "let qwen lead the blog", or have an agent added that this computer has. Ask it which ones there are. If a model's server doesn't say how much context it has, the guide asks you. One that it doesn't find, or a model at [OpenRouter](#openrouter), you add yourself.
 
 - **Who it is:** the card that leads new projects, which is the first one you added. If its model server is off, another card does it. Without any card, you pick one first.
 - **What it does:** it suggests, bobs checks that and does it, and the chat says what came of it. The guide can't say yes for you, approve skills, remove a project or a card, change files or change a card's model. For that, there's `w` on the card.
@@ -79,6 +79,8 @@ The **SYSTEM** line at the top shows how busy the computer is:
 
 Cards are shared by all projects. A new one is switched on everywhere until you switch it off.
 
+You can also ask a card in its own chat, or the lead in the Everyone chat. Claude Code works with your rights, so it does it for you with the commands below, unless another agent is changing the project just then. The others tell you the key.
+
 When you start a project or press `a`, bobs looks for `claude`, `codex`, `agy` (Antigravity), and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
 
 If a server doesn't say how much context its model has, you're asked for it. Use the number of tokens the server loaded the model with.
@@ -90,6 +92,7 @@ bobs card add http://127.0.0.1:1234/v1 gemma --model gemma-4 --context 32768 --v
 bobs card add claude opus --model opus
 bobs card add codex --program ~/tools/codex
 bobs card add antigravity --model gemini-4-carbon-high
+bobs card off gemma    # in this folder's project, or with --project; `on` switches it on again
 ```
 
 `--vision` lets a model look at images in the project. `--max-tokens` limits how long a single answer can get: see [below](#when-a-model-gets-stuck).

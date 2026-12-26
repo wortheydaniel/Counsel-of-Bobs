@@ -36,6 +36,8 @@ bobs - AI agents that work on your projects
   bobs card add URL [NAME]           add a model server, such as http://127.0.0.1:8001/v1
        [--model M] [--context N] [--vision]
        [--max-tokens N]              cut answers off there, instead of watching for repeats
+  bobs card on|off NAME              have it work in a project or not
+       [--project P]
   bobs card remove NAME
   bobs model CARD [MODEL]            the models it can have, or swap to one; 'default' is the agent's own
        [--context N] [--vision]      for a model server's or OpenRouter's
@@ -104,6 +106,7 @@ pub fn run(arguments: &[String]) -> Done {
         ("project", Some("add")) => add_project(paths, &rest[1..])?,
         ("project", Some("remove")) => simple(paths, &rest[1..], |project| Request::RemoveProject { project })?,
         ("card", Some("add")) => add_card(paths, &rest[1..])?,
+        ("card", Some("on" | "off")) => switch_card(paths, rest)?,
         ("card", Some("remove")) => simple(paths, &rest[1..], |card| Request::RemoveCard { card })?,
         ("model", _) => model(paths, rest)?,
         ("roles", _) => roles(paths, rest)?,
@@ -350,6 +353,16 @@ fn role(paths: Paths, arguments: &[String]) -> Result<(), String> {
     };
     client.ask(&Request::SetSeat { project: name, card: card.clone(), seat: Seat { roles, priority } })?;
     println!("ok");
+    Ok(())
+}
+
+fn switch_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
+    let given = Given::read(arguments, &["project"], &[])?;
+    let [what, card] = &given.rest[..] else { return Err("give one card, such as `bobs card off qwen`".into()) };
+    let client = Client::start(paths)?;
+    let project = given.project(&client)?;
+    client.ask(&Request::SwitchCard { project: project.clone(), card: card.clone(), on: what == "on" })?;
+    println!("switched {what} in {project}");
     Ok(())
 }
 
