@@ -193,9 +193,15 @@ fn price(pricing: &Value) -> Option<String> {
     Some(format!("${:.2} in and ${:.2} out for a million tokens", million("prompt")?, million("completion")?))
 }
 
+fn about_a_limit(body: &[u8]) -> bool {
+    json::from_slice::<Value>(body).is_ok_and(|b| b["error"]["metadata"]["limit_source"].is_string())
+}
+
 fn refused(status: u16, body: &[u8]) -> Error {
     match (status, refusal(status, body)) {
         (401, _) => Error::Refused("OpenRouter doesn't accept your key. `bobs key openrouter` saves another one".into()),
+        // A limit that the owner set there, on the key for example. Other reasons for a 403 have nothing to do with money.
+        (403, Error::Refused(why)) if about_a_limit(body) => Error::Quota(why),
         // Too many questions at once, for the key or for the provider. That passes, other than having no credits left.
         (429, Error::Quota(why)) => Error::Busy(why),
         (408 | 500..=599, Error::Refused(why)) => Error::Off(why),
@@ -329,6 +335,9 @@ mod tests {
         assert_eq!(refused(500, body), Error::Off("why".into()));
         assert_eq!(refused(502, body), Error::Off("why".into()));
         assert_eq!(refused(404, body), Error::Refused("why".into()));
+        assert_eq!(refused(403, body), Error::Refused("why".into()));
+        let limit = br#"{"error":{"message":"why","code":403,"metadata":{"limit_source":"key","limit_usd":10}}}"#;
+        assert_eq!(refused(403, limit), Error::Quota("why".into()));
         assert!(refused(401, body).to_string().contains("bobs key openrouter"));
     }
 }
