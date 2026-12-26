@@ -224,6 +224,21 @@ fn a_conversation_with_a_cut_off_call_goes_on() {
 }
 
 #[test]
+fn calls_that_keep_getting_cut_off_end_the_run() {
+    // Each one is a little different, so it doesn't look like the same thing again.
+    let half = |i: usize| {
+        let arguments = format!("{{\"path\":\"a\",\"content\":\"try {i}");
+        calls(&[("write_file", arguments)]).map(|a| Answer { cut: true, ..a })
+    };
+    let f = Fixture::new((0..7).map(half).collect());
+    let end = f.run("go");
+    assert!(end.state == EndState::Error && end.text.contains("length limit"), "{end:?}");
+    // A whole one in between shows that it gets somewhere.
+    let f = Fixture::new((0..6).map(half).chain([shell("true")]).chain((6..12).map(half)).chain([say("ok")]).collect());
+    assert_eq!(f.run("go").state, EndState::Done);
+}
+
+#[test]
 fn blocked_empty_and_unfinished_answers() {
     let f = Fixture::new(vec![say(""), say("Here is what I'll do:"), say("**BLOCKED:** which color?")]);
     assert_eq!(f.run("go").state, EndState::Blocked);
