@@ -91,7 +91,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         thread::spawn(move || {
             let (mut first, _) = listener.accept().unwrap();
-            thread::sleep(Duration::from_millis(1100));
+            thread::sleep(Duration::from_millis(1000));
             let _ = first.read(&mut [0; 4096]);
             let body = r#"{"data":[{"id":"gemma"}]}"#;
             write!(first, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();

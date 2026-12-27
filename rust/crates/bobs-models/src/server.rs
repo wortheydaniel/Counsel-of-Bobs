@@ -56,8 +56,8 @@ fn lm_studio_list(base: &Url) -> Result<json::Value, Error> {
     if list["models"].is_array() { Ok(list) } else { Err(Error::Refused("it isn't LM Studio".into())) }
 }
 
-/// The context of a model in LM Studio's list, if it's loaded. It can be loaded more than once, each time under another name. By the
-/// name of the model itself, LM Studio may take any of them, so the smallest counts.
+/// The context of a model in LM Studio's list, if it's loaded. It can be loaded more than once, each time under another name. LM Studio
+/// takes the one with exactly the name it's asked for. If none has it, any of that model can answer, so the smallest counts.
 fn loaded_with(list: &json::Value, model: &str) -> Option<u64> {
     let models = list["models"].as_array()?;
     let loaded = || models.iter().flat_map(|m| m["loaded_instances"].as_array().into_iter().flatten().map(move |i| (&m["key"], i)));
@@ -232,12 +232,14 @@ mod tests {
         assert!(matches!(ask(&settings, &Stop::new(), &mut |_| ()), Err(Error::Off(_))));
     }
 
-    /// What LM Studio 0.4 answers, shortened. "big" is loaded twice, once under a name of its own.
+    /// What LM Studio 0.4 answers, shortened. "big" and "s" are loaded twice, and only one of "s" has the name of the model.
     const LM_STUDIO: &str = r#"{"models":[
         {"type":"llm","key":"q","max_context_length":1048576,"loaded_instances":[{"id":"q","config":{"context_length":163840}}]},
         {"type":"llm","key":"r","max_context_length":1048576,"loaded_instances":[]},
         {"type":"llm","key":"big","max_context_length":1048576,"loaded_instances":[
-            {"id":"mine","config":{"context_length":8192}},{"id":"big:2","config":{"context_length":4096}}]}]}"#;
+            {"id":"mine","config":{"context_length":8192}},{"id":"big:2","config":{"context_length":4096}}]},
+        {"type":"llm","key":"s","max_context_length":1048576,"loaded_instances":[
+            {"id":"s:2","config":{"context_length":4096}},{"id":"s","config":{"context_length":8192}}]}]}"#;
 
     #[test]
     fn lm_studio_says_what_it_loaded_a_model_with() {
@@ -256,7 +258,9 @@ mod tests {
         assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/v1/models", "/api/v1/models"]);
         assert!(OpenAiServer::is_up(&settings.url));
         assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/v1/models"], "this happens all the time, so it only asks what it needs");
-        for (model, context) in [("q", Some(163_840)), ("r", None), ("mine", Some(8_192)), ("big", Some(4_096)), ("gone", None)] {
+        for (model, context) in
+            [("q", Some(163_840)), ("r", None), ("mine", Some(8_192)), ("big", Some(4_096)), ("s", Some(8_192)), ("gone", None)]
+        {
             settings.model = model.into();
             assert_eq!(OpenAiServer::new(&settings).unwrap().context(), context, "{model}");
         }
