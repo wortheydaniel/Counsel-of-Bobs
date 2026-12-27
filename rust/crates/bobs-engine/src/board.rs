@@ -178,7 +178,7 @@ impl Board {
         let up: BTreeMap<_, _> = cards
             .iter()
             .filter_map(|c| match &c.kind {
-                CardKind::ModelServer(server) => Some((c.name.clone(), OpenAiServer::models(&server.url).is_ok())),
+                CardKind::ModelServer(server) => Some((c.name.clone(), OpenAiServer::is_up(&server.url))),
                 _ => None,
             })
             .collect();

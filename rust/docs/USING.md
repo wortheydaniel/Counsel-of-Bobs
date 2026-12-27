@@ -83,7 +83,9 @@ You can also ask a card in its own chat, or the lead in the Everyone chat. Claud
 
 When you start a project or press `a`, bobs looks for `claude`, `codex`, `agy` (Antigravity), and model servers on ports 8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000 and 30000 of this computer. It never searches other computers; for one of those, type its address. `127.0.0.1:8001` is enough, it fills in the rest.
 
-If a server doesn't say how much context its model has, you're asked for it. Use the number of tokens the server loaded the model with.
+If a server doesn't say how much context its model has, you're asked for it. Use the number of tokens the server loaded the model with. LM Studio only says it while the model is loaded.
+
+With LM Studio, a card keeps up when you load the model with more or less context: before each step, it asks what the model is loaded with, and goes by that. Otherwise LM Studio would leave out the middle of a chat that's too long, and not say so. The number on the card, which `bobs cards` shows, only counts while the model isn't loaded. To bring it up to date, swap the card to the same model while that's loaded: `bobs model gemma gemma-4`. To have a card use less, load the model with less.
 
 From the command line there are a few more settings:
 

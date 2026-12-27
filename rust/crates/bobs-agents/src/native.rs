@@ -39,6 +39,7 @@ const ROOM: u64 = 32_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
+    /// Tokens the model has room for, unless its server says otherwise.
     pub context: u64,
     /// The longest single answer. Without a limit, answers that only repeat themselves are stopped.
     pub max_tokens: Option<u64>,
@@ -104,10 +105,9 @@ impl NativeLoop<'_> {
         let tools = Tools { sandbox: self.sandbox, stop, vision: set.vision, time: set.command_time };
         let list = if turn.talks { json!([]) } else { list(set.vision, turn.changes) };
         let end = Instant::now() + set.run_time;
-        // The tools' descriptions and the answer need room too.
+        // The tools' descriptions need room too.
         let tools_size = list.to_string().len() / 3;
-        let room = set.max_tokens.unwrap_or((set.context / 4).min(ROOM));
-        let most = (set.context.saturating_sub(room) as usize).saturating_sub(tools_size);
+        let mut context = set.context;
         let mut gauge = Gauge { known: history::size(talk), real: 1, guess: 1 };
         let mut halved = 0;
         let (mut empty, mut cut, mut loops, mut nudged, mut called) = (0, 0, 0, turn.talks, 0);
@@ -129,11 +129,16 @@ impl NativeLoop<'_> {
             if Instant::now() >= end {
                 return End::new(EndState::Error, format!("stopped at the time limit of {} minutes", set.run_time.as_secs() / 60));
             }
+            // The owner can load the model with another context at any time, also while this runs. It matters, because LM Studio
+            // doesn't refuse what's too long: it leaves out the middle without a word, and the model forgets what it did. Before
+            // the first answer the model may not be loaded, and then the card counts.
+            context = self.model.context().unwrap_or(context);
+            let most = self.room(context).saturating_sub(tools_size);
             if gauge.tokens(history::size(talk)) > most {
                 history::shrink(talk, gauge.size(most * 3 / 4)); // well below the line, so this happens rarely
                 gauge.known = history::size(talk);
                 if gauge.tokens(gauge.known) > most {
-                    return End::new(EndState::Error, format!("this needs more context than the model has ({} tokens)", set.context));
+                    return End::new(EndState::Error, format!("this needs more context than the model has ({context} tokens)"));
                 }
             }
             let guess = history::size(talk);
@@ -238,6 +243,13 @@ impl NativeLoop<'_> {
             talk.extend(images.iter().map(|data| Message::image("The image you asked for:", data)));
         }
         unreachable!("the limit on moves ends the loop")
+    }
+
+    /// How much of the context is left for the conversation when there's room for an answer too.
+    fn room(&self, context: u64) -> usize {
+        // The limit on the card fits the context on the card. The server may have loaded the model with less.
+        let answer = self.settings.max_tokens.map_or((context / 4).min(ROOM), |most| most.min(context / 2));
+        context.saturating_sub(answer) as usize
     }
 
     /// One answer. It's None if it was stopped on the way, because it only repeated itself or the time was up.

@@ -545,6 +545,49 @@ fn a_long_run_fits_the_context_and_repeats_are_pointed_out() {
     }
 }
 
+/// A model whose server says how much context it has, but only once it's been asked something, as LM Studio does.
+struct Loaded<'a> {
+    script: &'a Script,
+    /// What it's loaded with, after that many answers.
+    with: fn(usize) -> Option<u64>,
+}
+
+impl Model for Loaded<'_> {
+    fn context(&self) -> Option<u64> {
+        (self.with)(self.script.asked.lock().unwrap().len())
+    }
+
+    fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+        self.script.answer(ask, stop, piece)
+    }
+}
+
+#[test]
+fn what_the_server_loaded_counts_more_than_the_card() {
+    // What the card says, what the server says, and the most and the least that the longest question may have.
+    type Case = (u64, Option<u64>, fn(usize) -> Option<u64>, u64, u64);
+    let cases: [Case; 5] = [
+        (160_000, None, |n| (n > 0).then_some(40_000), 30_000, 13_000), // the card is out of date
+        (16_000, None, |n| (n > 0).then_some(40_000), 30_000, 13_000),  // and the other way round
+        (40_000, None, |_| None, 30_000, 13_000),                       // it never says, so the card counts
+        (160_000, None, |n| if n < 30 { Some(80_000) } else { Some(40_000) }, 60_000, 26_000), // loaded again on the way
+        (160_000, Some(80_000), |n| (n > 0).then_some(40_000), 20_000, 9_000), // the limit was for more context
+    ];
+    for (i, (card, limit, with, most, least)) in cases.into_iter().enumerate() {
+        let mut replies: Vec<_> = (0..60).map(|n| shell(&format!("seq {n} 3000"))).collect();
+        replies.push(say("ok"));
+        let mut f = Fixture::new(replies);
+        f.model.token = 1;
+        (f.settings.context, f.settings.max_tokens) = (card, limit);
+        assert_eq!(f.run_on(&Loaded { script: &f.model, with }, "the task").state, EndState::Done, "case {i}");
+        let asked: Vec<_> = f.model.asked.lock().unwrap().iter().map(|m| f.model.tokens(m) as u64).collect();
+        let longest = *asked.iter().max().unwrap();
+        assert!((least..=most).contains(&longest), "case {i}: {longest} tokens");
+        // After it was loaded with less, the next question fits that.
+        assert!(asked[30..].iter().all(|n| *n <= 30_000), "case {i}: {asked:?}");
+    }
+}
+
 #[test]
 fn an_answer_that_fills_the_context_does_not_cost_the_task() {
     // Without a limit, an answer goes on until the server has no more room.

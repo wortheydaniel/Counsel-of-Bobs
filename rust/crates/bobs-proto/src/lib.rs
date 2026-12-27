@@ -316,7 +316,7 @@ pub struct ModelServer {
     /// Ends in `/v1`.
     pub url: String,
     pub model: String,
-    /// Tokens the server loaded the model with.
+    /// Tokens the server loaded the model with. If the server says something else while the card works, that counts.
     pub context: u64,
     #[serde(default)]
     pub vision: bool,

@@ -13,6 +13,11 @@ use std::fmt;
 
 /// Something that answers a conversation. Agents only know this, so it doesn't matter to them where the model runs.
 pub trait Model: Send + Sync {
+    /// How many tokens the model has room for right now, if its server can be asked. It can change while the program runs.
+    fn context(&self) -> Option<u64> {
+        None
+    }
+
     fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Result<Answer, Error>;
 }
 
