@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 /// Where vLLM, LM Studio, Ollama, llama.cpp and others listen unless told otherwise. Only these are asked, because
 /// other programs on this computer may not like being talked to.
 pub const PORTS: [u16; 10] = [8001, 8000, 8002, 1234, 11434, 8080, 8081, 4000, 5000, 30000];
-/// One that takes longer isn't listed. You can still type its address.
-const PATIENCE: Duration = Duration::from_millis(1500);
+/// One that takes longer isn't listed. You can still type its address. Half a second of it is for LM Studio's own list, which other
+/// servers may leave without an answer.
+const PATIENCE: Duration = Duration::from_millis(2000);
 
 pub fn discover(ports: &[u16]) -> Vec<Found> {
     let mut found = Vec::new();
@@ -82,6 +83,23 @@ mod tests {
         let want =
             |model: &str, context| Found::Model { url: url(models_port(&models)), offered: Offered { model: model.into(), context } };
         assert_eq!(models, [want("a/qwen", Some(9000)), want("gemma", None)]);
+    }
+
+    #[test]
+    fn a_slow_server_without_lm_studios_list_is_still_found() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(1100));
+            let _ = first.read(&mut [0; 4096]);
+            let body = r#"{"data":[{"id":"gemma"}]}"#;
+            write!(first, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            let _silent = listener.accept();
+            thread::sleep(Duration::from_secs(4));
+        });
+        let found = discover(&[port]);
+        assert!(found.iter().any(|f| matches!(f, Found::Model { offered, .. } if offered.model == "gemma")), "{found:?}");
     }
 
     fn models_port(found: &[Found]) -> u16 {

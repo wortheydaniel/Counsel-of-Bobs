@@ -7,7 +7,7 @@ use crate::tools::{Tools, list};
 use crate::watch::Watch;
 use crate::{CARE, End, Host, RULES, Turn, history};
 use bobs_models::{Answer, Ask, Error, Message, Model, Piece, Role};
-use bobs_proto::json::{Value, json};
+use bobs_proto::json::json;
 use bobs_proto::{EndState, Stop, What};
 use bobs_sandbox::Sandbox;
 use std::collections::HashMap;
@@ -105,7 +105,7 @@ impl NativeLoop<'_> {
         let tools = Tools { sandbox: self.sandbox, stop, vision: set.vision, time: set.command_time };
         let list = if turn.talks { json!([]) } else { list(set.vision, turn.changes) };
         let end = Instant::now() + set.run_time;
-        // The tools' descriptions need room too.
+        // The tools' descriptions and the answer need room too.
         let tools_size = list.to_string().len() / 3;
         let mut context = set.context;
         let mut gauge = Gauge { known: history::size(talk), real: 1, guess: 1 };
@@ -130,10 +130,13 @@ impl NativeLoop<'_> {
                 return End::new(EndState::Error, format!("stopped at the time limit of {} minutes", set.run_time.as_secs() / 60));
             }
             // The owner can load the model with another context at any time, also while this runs. It matters, because LM Studio
-            // doesn't refuse what's too long: it leaves out the middle without a word, and the model forgets what it did. Before
-            // the first answer the model may not be loaded, and then the card counts.
+            // doesn't refuse what's too long: it leaves out the middle without a word, and the model forgets what it did. If the
+            // server doesn't say, what it said last counts, and before that the card.
             context = self.model.context().unwrap_or(context);
-            let most = self.room(context).saturating_sub(tools_size);
+            // The limit on the card fits the context on the card, which may be more.
+            let max_tokens = set.max_tokens.map(|most| most.min(context / 2));
+            let room = max_tokens.unwrap_or((context / 4).min(ROOM));
+            let most = (context.saturating_sub(room) as usize).saturating_sub(tools_size);
             if gauge.tokens(history::size(talk)) > most {
                 history::shrink(talk, gauge.size(most * 3 / 4)); // well below the line, so this happens rarely
                 gauge.known = history::size(talk);
@@ -142,7 +145,7 @@ impl NativeLoop<'_> {
                 }
             }
             let guess = history::size(talk);
-            let answer = match self.ask(talk, &list, end, host, stop) {
+            let answer = match self.ask(&Ask { messages: talk, tools: &list, max_tokens }, end, host, stop) {
                 Ok(Some(answer)) => answer,
                 Ok(None) if Instant::now() >= end => continue, // the check above ends it
                 Ok(None) => {
@@ -245,17 +248,9 @@ impl NativeLoop<'_> {
         unreachable!("the limit on moves ends the loop")
     }
 
-    /// How much of the context is left for the conversation when there's room for an answer too.
-    fn room(&self, context: u64) -> usize {
-        // The limit on the card fits the context on the card. The server may have loaded the model with less.
-        let answer = self.settings.max_tokens.map_or((context / 4).min(ROOM), |most| most.min(context / 2));
-        context.saturating_sub(answer) as usize
-    }
-
     /// One answer. It's None if it was stopped on the way, because it only repeated itself or the time was up.
-    fn ask(&self, messages: &[Message], tools: &Value, end: Instant, host: &dyn Host, stop: &Stop) -> Result<Option<Answer>, Error> {
-        debug_assert_eq!(messages[0].role, Role::System);
-        let ask = Ask { messages, tools, max_tokens: self.settings.max_tokens };
+    fn ask(&self, ask: &Ask, end: Instant, host: &dyn Host, stop: &Stop) -> Result<Option<Answer>, Error> {
+        debug_assert_eq!(ask.messages[0].role, Role::System);
         // Stops only this answer. The owner's stop does that too.
         let enough = Stop::new();
         let too = enough.clone();
@@ -263,7 +258,7 @@ impl NativeLoop<'_> {
         let answer = thread::scope(|scope| {
             let _done = StopWhenDone(&enough); // the clock too, or this would wait for it
             scope.spawn(|| self.clock(end, host, &enough));
-            self.tries(&ask, host, &enough)
+            self.tries(ask, host, &enough)
         });
         match answer {
             Err(Error::Stopped) if !stop.is_stopped() => Ok(None),

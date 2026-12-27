@@ -558,22 +558,27 @@ impl Model for Loaded<'_> {
     }
 
     fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Reply {
+        if let (Some(limit), Some(context)) = (ask.max_tokens, self.context()) {
+            assert!(limit <= context / 2, "an answer of {limit} in {context}");
+        }
         self.script.answer(ask, stop, piece)
     }
 }
 
 #[test]
 fn what_the_server_loaded_counts_more_than_the_card() {
-    // What the card says, what the server says, and the most and the least that the longest question may have.
-    type Case = (u64, Option<u64>, fn(usize) -> Option<u64>, u64, u64);
-    let cases: [Case; 5] = [
-        (160_000, None, |n| (n > 0).then_some(40_000), 30_000, 13_000), // the card is out of date
-        (16_000, None, |n| (n > 0).then_some(40_000), 30_000, 13_000),  // and the other way round
-        (40_000, None, |_| None, 30_000, 13_000),                       // it never says, so the card counts
-        (160_000, None, |n| if n < 30 { Some(80_000) } else { Some(40_000) }, 60_000, 26_000), // loaded again on the way
-        (160_000, Some(80_000), |n| (n > 0).then_some(40_000), 20_000, 9_000), // the limit was for more context
+    // What the card says, its limit, what the server says after that many answers, and how long the longest question must get at least.
+    type Case = (u64, Option<u64>, fn(usize) -> Option<u64>, u64);
+    let cases: [Case; 7] = [
+        (160_000, None, |n| (n > 0).then_some(40_000), 13_000), // the card is out of date
+        (16_000, None, |n| (n > 0).then_some(40_000), 13_000),  // and the other way round
+        (40_000, None, |_| None, 13_000),                       // it never says
+        (160_000, None, |n| Some(if n < 30 { 80_000 } else { 40_000 }), 26_000), // loaded with less on the way
+        (160_000, None, |n| Some(if n < 30 { 40_000 } else { 80_000 }), 31_000), // and with more
+        (160_000, None, |n| (n < 30).then_some(40_000), 13_000), // unloaded on the way
+        (160_000, Some(80_000), |n| (n > 0).then_some(40_000), 9_000), // the limit was for more context
     ];
-    for (i, (card, limit, with, most, least)) in cases.into_iter().enumerate() {
+    for (i, (card, limit, with, least)) in cases.into_iter().enumerate() {
         let mut replies: Vec<_> = (0..60).map(|n| shell(&format!("seq {n} 3000"))).collect();
         replies.push(say("ok"));
         let mut f = Fixture::new(replies);
@@ -581,10 +586,13 @@ fn what_the_server_loaded_counts_more_than_the_card() {
         (f.settings.context, f.settings.max_tokens) = (card, limit);
         assert_eq!(f.run_on(&Loaded { script: &f.model, with }, "the task").state, EndState::Done, "case {i}");
         let asked: Vec<_> = f.model.asked.lock().unwrap().iter().map(|m| f.model.tokens(m) as u64).collect();
-        let longest = *asked.iter().max().unwrap();
-        assert!((least..=most).contains(&longest), "case {i}: {longest} tokens");
-        // After it was loaded with less, the next question fits that.
-        assert!(asked[30..].iter().all(|n| *n <= 30_000), "case {i}: {asked:?}");
+        let mut context = card;
+        for (n, tokens) in asked.iter().enumerate() {
+            context = with(n).unwrap_or(context);
+            let room = limit.map_or((context / 4).min(32_000), |most| most.min(context / 2));
+            assert!(*tokens <= context - room, "case {i}, question {n}: {tokens} tokens in {context}");
+        }
+        assert!(*asked.iter().max().unwrap() >= least, "case {i}: it threw away far too much: {asked:?}");
     }
 }
 

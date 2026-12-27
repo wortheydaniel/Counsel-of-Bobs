@@ -7,20 +7,20 @@ use std::time::Duration;
 
 const CHAT: Timeouts = Timeouts { connect: Duration::from_secs(6), idle: Duration::from_secs(900) };
 const QUICK: Timeouts = Timeouts { connect: Duration::from_secs(3), idle: Duration::from_secs(8) };
-/// For what's good to know, but not worth waiting for.
-const ASIDE: Timeouts = Timeouts { connect: Duration::from_secs(1), idle: Duration::from_secs(1) };
+/// For LM Studio's own list, which is asked for before every step. If it doesn't come in time, what's known already counts.
+const ASIDE: Timeouts = Timeouts { connect: Duration::from_secs(1), idle: Duration::from_millis(500) };
 
 /// LM Studio, Ollama, llama.cpp or vLLM.
 pub struct OpenAiServer {
     base: Url,
     model: String,
-    /// It isn't LM Studio, so it needn't be asked again how much context it loaded the model with.
-    other: AtomicBool,
+    /// So it needn't be asked again how much context it loaded the model with.
+    not_lm_studio: AtomicBool,
 }
 
 impl OpenAiServer {
     pub fn new(settings: &ModelServer) -> Result<Self, Error> {
-        Ok(OpenAiServer { base: base(&settings.url)?, model: settings.model.clone(), other: AtomicBool::new(false) })
+        Ok(OpenAiServer { base: base(&settings.url)?, model: settings.model.clone(), not_lm_studio: AtomicBool::new(false) })
     }
 
     /// Whether a server is there and has a list of models.
@@ -56,18 +56,22 @@ fn lm_studio_list(base: &Url) -> Result<json::Value, Error> {
     if list["models"].is_array() { Ok(list) } else { Err(Error::Refused("it isn't LM Studio".into())) }
 }
 
-/// The context of a model in LM Studio's list, if it's loaded. It's called what the owner named it when loading it, or else by its key.
+/// The context of a model in LM Studio's list, if it's loaded. It can be loaded more than once, each time under another name. By the
+/// name of the model itself, LM Studio may take any of them, so the smallest counts.
 fn loaded_with(list: &json::Value, model: &str) -> Option<u64> {
     let models = list["models"].as_array()?;
     let loaded = || models.iter().flat_map(|m| m["loaded_instances"].as_array().into_iter().flatten().map(move |i| (&m["key"], i)));
-    let (_, found) = loaded().find(|(_, i)| i["id"] == model).or_else(|| loaded().find(|(key, _)| **key == model))?;
-    found["config"]["context_length"].as_u64().filter(|n| *n > 0)
+    let context = |i: &json::Value| i["config"]["context_length"].as_u64().filter(|n| *n > 0);
+    let named = loaded().find(|(_, i)| i["id"] == model).and_then(|(_, i)| context(i));
+    named.or_else(|| loaded().filter(|(key, _)| **key == model).filter_map(|(_, i)| context(i)).min())
 }
 
 fn get(base: &Url, path: &str, times: Timeouts) -> Result<json::Value, Error> {
-    let response = Connection::open(base, times).and_then(|c| c.send("GET", path, &[], b"")).map_err(off)?;
+    // One that answers with something else isn't off, and would do it again.
+    let failed = |e| if matches!(e, Http::Malformed(_) | Http::TooBig(_)) { Error::Refused(e.to_string()) } else { off(e) };
+    let response = Connection::open(base, times).and_then(|c| c.send("GET", path, &[], b"")).map_err(failed)?;
     let status = response.status;
-    let data = response.body.read_all(4 << 20).map_err(off)?;
+    let data = response.body.read_all(4 << 20).map_err(failed)?;
     if status != 200 {
         return Err(refusal(status, &data));
     }
@@ -82,13 +86,15 @@ fn base(url: &str) -> Result<Url, Error> {
 
 impl Model for OpenAiServer {
     fn context(&self) -> Option<u64> {
-        if self.other.load(Ordering::Relaxed) {
+        if self.not_lm_studio.load(Ordering::Relaxed) {
             return None;
         }
         match lm_studio_list(&self.base) {
             Ok(list) => loaded_with(&list, &self.model),
             Err(e) => {
-                self.other.store(matches!(e, Error::Refused(_)), Ordering::Relaxed);
+                if matches!(e, Error::Refused(_)) {
+                    self.not_lm_studio.store(true, Ordering::Relaxed);
+                }
                 None
             }
         }
@@ -235,7 +241,9 @@ mod tests {
 
     #[test]
     fn lm_studio_says_what_it_loaded_a_model_with() {
-        let (_server, mut settings) = server(|r, to| {
+        let (tell, told) = mpsc::channel();
+        let (_server, mut settings) = server(move |r, to| {
+            tell.send(r.path.clone()).unwrap();
             let answer = match r.path.as_str() {
                 "/v1/models" => r#"{"data":[{"id":"q"},{"id":"r"},{"id":"mine"}]}"#,
                 "/api/v1/models" => LM_STUDIO,
@@ -245,8 +253,10 @@ mod tests {
         });
         let of = |name: &str, context| (name.to_string(), context);
         assert_eq!(OpenAiServer::models(&settings.url).unwrap(), [of("q", Some(163_840)), of("r", None), of("mine", Some(8_192))]);
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/v1/models", "/api/v1/models"]);
         assert!(OpenAiServer::is_up(&settings.url));
-        for (model, context) in [("q", Some(163_840)), ("r", None), ("big:2", Some(4_096)), ("big", Some(8_192)), ("gone", None)] {
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/v1/models"], "this happens all the time, so it only asks what it needs");
+        for (model, context) in [("q", Some(163_840)), ("r", None), ("mine", Some(8_192)), ("big", Some(4_096)), ("gone", None)] {
             settings.model = model.into();
             assert_eq!(OpenAiServer::new(&settings).unwrap().context(), context, "{model}");
         }
@@ -254,22 +264,25 @@ mod tests {
 
     #[test]
     fn other_servers_are_asked_for_lm_studios_list_only_once() {
-        for (status, body) in [(404, "no such page"), (200, "<html>"), (200, r#"{"error":"Unexpected endpoint"}"#)] {
+        let huge = " ".repeat((4 << 20) + 1);
+        for (status, body) in [(404, "no such page"), (200, "<html>"), (200, r#"{"error":"Unexpected endpoint"}"#), (200, &huge)] {
             let (tell, told) = mpsc::channel();
+            let body = body.to_string();
+            let start = body.chars().take(30).collect::<String>();
             let (_server, settings) = server(move |r, to| {
                 tell.send(r.path).unwrap();
                 to.send(status, "x", body.as_bytes()).unwrap();
             });
             let model = OpenAiServer::new(&settings).unwrap();
             assert_eq!([model.context(), model.context()], [None, None]);
-            assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/api/v1/models"], "{body}");
+            assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/api/v1/models"], "{start}");
         }
         // One that's off for a moment is asked again.
         let (gone, settings) = server(|_, _| ());
         drop(gone);
         let model = OpenAiServer::new(&settings).unwrap();
         assert_eq!(model.context(), None);
-        assert!(!model.other.load(Ordering::Relaxed));
+        assert!(!model.not_lm_studio.load(Ordering::Relaxed));
     }
 
     #[test]
