@@ -2,36 +2,80 @@ use crate::{Answer, Ask, Error, Model, Piece, sse};
 use bobs_http::{Connection, Error as Http, Timeouts, Url};
 use bobs_proto::{ModelServer, Stop, json};
 use std::io::BufReader;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const CHAT: Timeouts = Timeouts { connect: Duration::from_secs(6), idle: Duration::from_secs(900) };
 const QUICK: Timeouts = Timeouts { connect: Duration::from_secs(3), idle: Duration::from_secs(8) };
+/// For LM Studio's own list, which is asked for before every step. If it doesn't come in time, what's known already counts.
+const ASIDE: Timeouts = Timeouts { connect: Duration::from_secs(1), idle: Duration::from_millis(500) };
 
 /// LM Studio, Ollama, llama.cpp or vLLM.
 pub struct OpenAiServer {
     base: Url,
     model: String,
+    /// So it needn't be asked again how much context it loaded the model with.
+    not_lm_studio: AtomicBool,
 }
 
 impl OpenAiServer {
     pub fn new(settings: &ModelServer) -> Result<Self, Error> {
-        Ok(OpenAiServer { base: base(&settings.url)?, model: settings.model.clone() })
+        Ok(OpenAiServer { base: base(&settings.url)?, model: settings.model.clone(), not_lm_studio: AtomicBool::new(false) })
     }
 
-    /// The models a server has, with their context length where it says so (vLLM does).
+    /// Whether a server is there and has a list of models.
+    pub fn is_up(url: &str) -> bool {
+        base(url).and_then(|base| usual_list(&base)).is_ok()
+    }
+
+    /// The models a server has, with their context length where it says so. vLLM does, and LM Studio for those that are loaded.
     pub fn models(url: &str) -> Result<Vec<(String, Option<u64>)>, Error> {
         let base = base(url)?;
-        let response =
-            Connection::open(&base, QUICK).and_then(|c| c.send("GET", &format!("{}/models", base.path), &[], b"")).map_err(off)?;
-        let status = response.status;
-        let data = response.body.read_all(4 << 20).map_err(off)?;
-        if status != 200 {
-            return Err(refusal(status, &data));
+        let mut models = usual_list(&base)?;
+        if models.iter().any(|(_, context)| context.is_none())
+            && let Ok(list) = lm_studio_list(&base)
+        {
+            for (model, context) in models.iter_mut().filter(|(_, context)| context.is_none()) {
+                *context = loaded_with(&list, model);
+            }
         }
-        let list: json::Value = json::from_slice(&data).map_err(|_| Error::Refused("its list of models isn't JSON".into()))?;
-        let models = list["data"].as_array().ok_or(Error::Refused("it didn't give a list of models".into()))?;
-        Ok(models.iter().filter_map(|m| Some((m["id"].as_str()?.to_string(), m["max_model_len"].as_u64()))).collect())
+        Ok(models)
     }
+}
+
+/// The list that all of these servers have.
+fn usual_list(base: &Url) -> Result<Vec<(String, Option<u64>)>, Error> {
+    let list = get(base, &format!("{}/models", base.path), QUICK)?;
+    let models = list["data"].as_array().ok_or(Error::Refused("it didn't give a list of models".into()))?;
+    Ok(models.iter().filter_map(|m| Some((m["id"].as_str()?.to_string(), m["max_model_len"].as_u64()))).collect())
+}
+
+/// LM Studio's own list. The usual one leaves out how much context a model was loaded with. Other servers refuse this.
+fn lm_studio_list(base: &Url) -> Result<json::Value, Error> {
+    let list = get(base, &format!("{}/api/v1/models", base.path.strip_suffix("/v1").unwrap_or(&base.path)), ASIDE)?;
+    if list["models"].is_array() { Ok(list) } else { Err(Error::Refused("it isn't LM Studio".into())) }
+}
+
+/// The context of a model in LM Studio's list, if it's loaded. It can be loaded more than once, each time under another name. LM Studio
+/// takes the one with exactly the name it's asked for. If none has it, any of that model can answer, so the smallest counts.
+fn loaded_with(list: &json::Value, model: &str) -> Option<u64> {
+    let models = list["models"].as_array()?;
+    let loaded = || models.iter().flat_map(|m| m["loaded_instances"].as_array().into_iter().flatten().map(move |i| (&m["key"], i)));
+    let context = |i: &json::Value| i["config"]["context_length"].as_u64().filter(|n| *n > 0);
+    let named = loaded().find(|(_, i)| i["id"] == model).and_then(|(_, i)| context(i));
+    named.or_else(|| loaded().filter(|(key, _)| **key == model).filter_map(|(_, i)| context(i)).min())
+}
+
+fn get(base: &Url, path: &str, times: Timeouts) -> Result<json::Value, Error> {
+    // One that answers with something else isn't off, and would do it again.
+    let failed = |e| if matches!(e, Http::Malformed(_) | Http::TooBig(_)) { Error::Refused(e.to_string()) } else { off(e) };
+    let response = Connection::open(base, times).and_then(|c| c.send("GET", path, &[], b"")).map_err(failed)?;
+    let status = response.status;
+    let data = response.body.read_all(4 << 20).map_err(failed)?;
+    if status != 200 {
+        return Err(refusal(status, &data));
+    }
+    json::from_slice(&data).map_err(|_| Error::Refused("its list of models isn't JSON".into()))
 }
 
 fn base(url: &str) -> Result<Url, Error> {
@@ -41,6 +85,21 @@ fn base(url: &str) -> Result<Url, Error> {
 }
 
 impl Model for OpenAiServer {
+    fn context(&self) -> Option<u64> {
+        if self.not_lm_studio.load(Ordering::Relaxed) {
+            return None;
+        }
+        match lm_studio_list(&self.base) {
+            Ok(list) => loaded_with(&list, &self.model),
+            Err(e) => {
+                if matches!(e, Error::Refused(_)) {
+                    self.not_lm_studio.store(true, Ordering::Relaxed);
+                }
+                None
+            }
+        }
+    }
+
     fn answer(&self, ask: &Ask, stop: &Stop, piece: &mut dyn FnMut(Piece)) -> Result<Answer, Error> {
         let mut body = json::json!({
             "model": self.model, "messages": ask.messages,
@@ -171,6 +230,63 @@ mod tests {
         drop(gone);
         std::thread::sleep(Duration::from_millis(50));
         assert!(matches!(ask(&settings, &Stop::new(), &mut |_| ()), Err(Error::Off(_))));
+    }
+
+    /// What LM Studio 0.4 answers, shortened. "big" and "s" are loaded twice, and only one of "s" has the name of the model.
+    const LM_STUDIO: &str = r#"{"models":[
+        {"type":"llm","key":"q","max_context_length":1048576,"loaded_instances":[{"id":"q","config":{"context_length":163840}}]},
+        {"type":"llm","key":"r","max_context_length":1048576,"loaded_instances":[]},
+        {"type":"llm","key":"big","max_context_length":1048576,"loaded_instances":[
+            {"id":"mine","config":{"context_length":8192}},{"id":"big:2","config":{"context_length":4096}}]},
+        {"type":"llm","key":"s","max_context_length":1048576,"loaded_instances":[
+            {"id":"s:2","config":{"context_length":4096}},{"id":"s","config":{"context_length":8192}}]}]}"#;
+
+    #[test]
+    fn lm_studio_says_what_it_loaded_a_model_with() {
+        let (tell, told) = mpsc::channel();
+        let (_server, mut settings) = server(move |r, to| {
+            tell.send(r.path.clone()).unwrap();
+            let answer = match r.path.as_str() {
+                "/v1/models" => r#"{"data":[{"id":"q"},{"id":"r"},{"id":"mine"}]}"#,
+                "/api/v1/models" => LM_STUDIO,
+                other => panic!("{other}"),
+            };
+            to.send(200, "x", answer.as_bytes()).unwrap();
+        });
+        let of = |name: &str, context| (name.to_string(), context);
+        assert_eq!(OpenAiServer::models(&settings.url).unwrap(), [of("q", Some(163_840)), of("r", None), of("mine", Some(8_192))]);
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/v1/models", "/api/v1/models"]);
+        assert!(OpenAiServer::is_up(&settings.url));
+        assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/v1/models"], "this happens all the time, so it only asks what it needs");
+        for (model, context) in
+            [("q", Some(163_840)), ("r", None), ("mine", Some(8_192)), ("big", Some(4_096)), ("s", Some(8_192)), ("gone", None)]
+        {
+            settings.model = model.into();
+            assert_eq!(OpenAiServer::new(&settings).unwrap().context(), context, "{model}");
+        }
+    }
+
+    #[test]
+    fn other_servers_are_asked_for_lm_studios_list_only_once() {
+        let huge = " ".repeat((4 << 20) + 1);
+        for (status, body) in [(404, "no such page"), (200, "<html>"), (200, r#"{"error":"Unexpected endpoint"}"#), (200, &huge)] {
+            let (tell, told) = mpsc::channel();
+            let body = body.to_string();
+            let start = body.chars().take(30).collect::<String>();
+            let (_server, settings) = server(move |r, to| {
+                tell.send(r.path).unwrap();
+                to.send(status, "x", body.as_bytes()).unwrap();
+            });
+            let model = OpenAiServer::new(&settings).unwrap();
+            assert_eq!([model.context(), model.context()], [None, None]);
+            assert_eq!(told.try_iter().collect::<Vec<_>>(), ["/api/v1/models"], "{start}");
+        }
+        // One that's off for a moment is asked again.
+        let (gone, settings) = server(|_, _| ());
+        drop(gone);
+        let model = OpenAiServer::new(&settings).unwrap();
+        assert_eq!(model.context(), None);
+        assert!(!model.not_lm_studio.load(Ordering::Relaxed));
     }
 
     #[test]
