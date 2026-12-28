@@ -4,7 +4,7 @@ use crate::client::{Client, Replies};
 use crate::show::{Chat, Show};
 use crate::{about, daemon, doctor, import, jobs, key, service, skills};
 use bobs_proto::{
-    Card, CardKind, Data, EndState, ModelOffer, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat,
+    Acp, Card, CardKind, Data, EndState, ModelOffer, ModelServer, OpenRouter, Overview, Project, ProjectState, Reply, Request, Role, Seat,
     Subscription, What, has_secret, printable, short_name,
 };
 use bobs_store::Paths;
@@ -33,6 +33,9 @@ bobs - AI agents that work on your projects
        [--may-keep | --may-train]    let them keep your work, or also train on it, instead of only
                                      asking those that count as keeping nothing
        [--effort E] [--context N] [--vision] [--max-tokens N] [--program PATH]
+  bobs card add acp NAME COMMAND...  add any other agent that speaks the Agent Client Protocol, as you set it up:
+                                     bobs card add acp goose -- goose acp
+       [--model M] [--mode M --look-mode M]   by its own names; look-mode is for when it may only look
   bobs card add URL [NAME]           add a model server, such as http://127.0.0.1:8001/v1
        [--model M] [--context N] [--vision]
        [--max-tokens N]              cut answers off there, instead of watching for repeats
@@ -126,6 +129,11 @@ pub fn run(arguments: &[String]) -> Done {
                             if s.providers.is_empty() { String::new() } else { format!(", only from {}", s.providers.join(" and ")) };
                         let effort = s.effort.as_ref().map_or(String::new(), |e| format!(", effort {e}"));
                         format!(", {} tokens of context{}{only}{effort}", s.context, limit(s.max_tokens))
+                    }
+                    CardKind::Acp(s) => {
+                        let modes = s.mode.as_ref().zip(s.look_mode.as_ref());
+                        let modes = modes.map_or(String::new(), |(work, look)| format!(", mode {work}, or {look} if it may only look"));
+                        format!(", started with `{}`{modes}", s.command.join(" "))
                     }
                     CardKind::ClaudeCode(_) | CardKind::Codex(_) | CardKind::Antigravity(_) => String::new(),
                 };
@@ -330,7 +338,7 @@ fn model(paths: Paths, arguments: &[String]) -> Result<(), String> {
             s.vision |= given.flag("vision");
             s.data = data.unwrap_or(s.data);
         }
-        CardKind::ClaudeCode(_) | CardKind::Codex(_) | CardKind::Antigravity(_) => {}
+        CardKind::ClaudeCode(_) | CardKind::Codex(_) | CardKind::Antigravity(_) | CardKind::Acp(_) => {}
     }
     client.ask(&Request::ChangeCard { card: name.clone(), kind: kind.clone() })?;
     println!("{name} now runs on {}", printable(&Card { kind, ..card.clone() }.runs_on()));
@@ -406,10 +414,18 @@ fn add_project(paths: Paths, arguments: &[String]) -> Result<(), String> {
 }
 
 fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
-    let options = ["model", "context", "max-tokens", "program", "providers", "effort"];
+    let options = ["model", "context", "max-tokens", "program", "providers", "effort", "mode", "look-mode"];
     let given = Given::read(arguments, &options, &["vision", "may-keep", "may-train", "keep-nothing"])?;
-    given.no_more(2)?;
-    let what = given.rest.first().ok_or("add what? claude, codex, antigravity, openrouter or a server's address")?;
+    let what = given.rest.first().ok_or("add what? claude, codex, antigravity, openrouter, acp or a server's address")?;
+    // The rest is the command that starts it.
+    let acp = what == "acp";
+    if !acp {
+        given.no_more(2)?;
+    }
+    let (mode, look_mode) = (given.value("mode"), given.value("look-mode"));
+    if !acp && (mode.is_some() || look_mode.is_some()) {
+        return Err("--mode and --look-mode are for cards that are added with acp".into());
+    }
     let data = given.data()?;
     // Whoever says who may see the work must not be ignored.
     if what != "openrouter" && (data.is_some() || given.value("providers").is_some() || given.value("effort").is_some()) {
@@ -440,6 +456,16 @@ fn add_card(paths: Paths, arguments: &[String]) -> Result<(), String> {
                 program: given.value("program").map(Into::into),
             };
             (short_name(model), CardKind::OpenRouter(Box::new(settings)))
+        }
+        "acp" => {
+            let command = given.rest.get(2..).filter(|c| !c.is_empty());
+            let command = command.ok_or("give it a name, and the command that starts it: bobs card add acp goose -- goose acp")?;
+            if ["program", "context", "max-tokens"].iter().any(|o| given.value(o).is_some()) || given.flag("vision") {
+                return Err("for a card that's added with acp there are only --model, --mode and --look-mode".into());
+            }
+            let own = |value: Option<&str>| value.map(Into::into);
+            let settings = Acp { command: command.to_vec(), model: own(given.value("model")), mode: own(mode), look_mode: own(look_mode) };
+            (String::new(), CardKind::Acp(settings)) // the name was given
         }
         url => {
             let Reply::Models { models } = client.ask(&Request::Models { url: url.into() })? else {

@@ -3,7 +3,7 @@ use crate::guide::{self, Guide};
 use crate::jobs::Part;
 use crate::place::{Active, Open, Place, Watching, mark};
 use crate::{Signal, jobs, plan, prompt, work};
-use bobs_agents::{OpenRouter, Turn, find};
+use bobs_agents::{OpenRouter, Turn, find, program_at};
 use bobs_memory::Memory;
 use bobs_models::OpenAiServer;
 use bobs_proto::{
@@ -758,6 +758,13 @@ pub fn complete(kind: &mut CardKind, paths: &Paths) -> Result<(), String> {
         CardKind::ClaudeCode(s) => drop(find("claude", s.program.as_deref())?),
         CardKind::Codex(s) => drop(find("codex", s.program.as_deref())?),
         CardKind::Antigravity(s) => drop(find("agy", s.program.as_deref())?),
+        CardKind::Acp(s) => {
+            drop(program_at(s.command.first().ok_or("say the command that starts it")?)?);
+            // Its chat keeps the last mode it had, so one that isn't changed back would count for both.
+            if s.mode.is_some() != s.look_mode.is_some() {
+                return Err("give it a mode for work and one for when it may only look, or neither".into());
+            }
+        }
     }
     Ok(())
 }

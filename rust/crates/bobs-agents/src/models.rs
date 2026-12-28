@@ -1,6 +1,7 @@
 //! Which models a command-line agent can use. Each is asked itself, so new ones show up without a change here.
 //! Asking doesn't use a model, so it costs nothing.
 
+use crate::Acp;
 use crate::program::{Finish, find, run_lines};
 use bobs_proto::json::{self, Value};
 use bobs_proto::{CardKind, ModelOffer, Stop};
@@ -13,6 +14,14 @@ const TIME: Duration = Duration::from_secs(20);
 /// The models that a card's agent offers, its own default first. It runs in `folder`.
 pub fn models(kind: &CardKind, folder: &Path) -> Result<Vec<ModelOffer>, String> {
     let (name, settings, arguments, input): (_, _, &[&str], _) = match kind {
+        CardKind::Acp(settings) => {
+            let offers = Acp { settings, project: folder, time: TIME }.models()?;
+            return if offers.is_empty() {
+                Err(format!("{} lets nobody choose a model", settings.program()))
+            } else {
+                Ok(own_first(settings.program(), offers))
+            };
+        }
         CardKind::ModelServer(_) | CardKind::OpenRouter(_) => return Err("this one is asked in another way".into()),
         CardKind::ClaudeCode(s) => (
             "claude",
@@ -36,11 +45,16 @@ pub fn models(kind: &CardKind, folder: &Path) -> Result<Vec<ModelOffer>, String>
         let why = if matches!(done.finish, Finish::TimedOut) { "it took too long" } else { done.errors.trim() };
         return Err(format!("{name} didn't say which models it has. {why}").trim().into());
     }
+    Ok(own_first(name, offers))
+}
+
+/// With what the agent itself is set to at the start, if it doesn't list that.
+fn own_first(name: &str, mut offers: Vec<ModelOffer>) -> Vec<ModelOffer> {
     if !offers.iter().any(|o| o.model.is_none()) {
         let about = format!("what {name} itself is set to");
         offers.insert(0, ModelOffer { name: "Default".into(), about, ..ModelOffer::default() });
     }
-    Ok(offers)
+    offers
 }
 
 fn offer(model: &Value, name: &Value, about: &Value) -> Option<ModelOffer> {

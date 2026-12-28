@@ -2,7 +2,7 @@
 
 use crate::app::{App, Do, Prompt, Purpose, Typing, address, at_openrouter};
 use crate::keys::Key;
-use bobs_proto::{CardKind, Data, ModelOffer, ModelServer, Offered, Request};
+use bobs_proto::{Acp, CardKind, Data, ModelOffer, ModelServer, Offered, Request, Subscription};
 
 /// Choosing a card's model.
 pub struct Swap {
@@ -19,6 +19,7 @@ pub fn current(kind: &CardKind, offer: &ModelOffer) -> bool {
         CardKind::ModelServer(s) => offer.model.as_ref() == Some(&s.model) && offer.url.as_ref().is_some_and(|url| s.is_at(url)),
         CardKind::OpenRouter(s) => offer.model.as_ref() == Some(&s.model),
         CardKind::ClaudeCode(s) | CardKind::Codex(s) | CardKind::Antigravity(s) => s.model == offer.model,
+        CardKind::Acp(s) => s.model == offer.model,
     }
 }
 
@@ -119,9 +120,10 @@ impl App {
         let name = match &new {
             CardKind::ModelServer(ModelServer { model, .. }) => model.clone(),
             CardKind::OpenRouter(s) => format!("{}{}", s.model, s.data.about()),
-            CardKind::ClaudeCode(s) | CardKind::Codex(s) | CardKind::Antigravity(s) => {
-                s.model.clone().unwrap_or("its own default model".into())
-            }
+            CardKind::ClaudeCode(Subscription { model, .. })
+            | CardKind::Codex(Subscription { model, .. })
+            | CardKind::Antigravity(Subscription { model, .. })
+            | CardKind::Acp(Acp { model, .. }) => model.clone().unwrap_or("its own default model".into()),
         };
         let mut done = format!("{card} now runs on {name}.");
         let mut busy = self.overview.projects.iter().flat_map(|p| &p.running).chain(&self.overview.guide.running);

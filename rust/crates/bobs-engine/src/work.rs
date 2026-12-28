@@ -3,7 +3,7 @@ use crate::guide::Guide;
 use crate::hand;
 use crate::jobs::Part;
 use crate::place::Place;
-use bobs_agents::{Antigravity, Claude, Codex, End, Host, NativeLoop, OpenRouter, Settings, Turn};
+use bobs_agents::{Acp, Antigravity, Claude, Codex, End, Host, NativeLoop, OpenRouter, Settings, Turn};
 use bobs_models::{Message, Model, OpenAiServer};
 use bobs_proto::{Card, CardKind, EndState, Project, RunId, Stop, What, printable};
 use bobs_sandbox::{Rules, Sandbox};
@@ -155,6 +155,9 @@ impl Job {
             }
             CardKind::Antigravity(settings) => {
                 Antigravity { settings, project: folder, key: &key, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
+            }
+            CardKind::Acp(settings) => {
+                Acp { settings, project: folder, time: TIME }.run(&self.turn, session().as_deref(), &host, &self.stop)
             }
         })
     }
