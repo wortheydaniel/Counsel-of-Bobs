@@ -1,0 +1,19 @@
+# Replaced when bobs updates. Put your own template in private/job.txt.
+Exact-step job, one run. Do every step in order, check your work, then send one final report.
+
+GOAL: <one sentence>
+
+INPUT FILES (already checked)
+- <path>: <what it is>
+
+OUTPUT FILES
+- <path inside work/ or an agreed destination>
+
+STEPS
+1. <exact step>
+2. <exact step>
+
+CHECKS
+- Every standing rule in your instructions that applies here.
+- <what must be true when it's right: totals, counts, names>
+- Run, open, or inspect every output file and verify it.

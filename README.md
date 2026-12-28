@@ -1,39 +1,45 @@
 # Counsel of Bobs
 
-A board in your terminal for a team of AI agents that work on your projects: models on your own hardware or at OpenRouter, Claude Code, Codex and Google's Antigravity. One of them leads: you say what you want, and it does the work, or plans it, hands out the steps and has the result checked. You see live what each one does.
+> **This branch is a refactor, and a possible next version of bobs (`0.2.0-preview`).** It's here to look at, try and talk about. It isn't merged, and `main` is still bobs as it is.
 
-- **Projects** with their own chats, jobs and roles, and a **memory** that all agents in it share
-- **A guide**, if you want one: say what you want to work on, and it sets the project up with you
-- **Jobs** that are planned, done, reviewed and fixed, and that go on after a crash
-- **Skills** that all agents can use, in every project
-- **A sandbox** for your own models and those at OpenRouter. Claude Code, Codex and Antigravity use your own accounts, and those are never shared
+## What's different from bobs today
+
+- **Any agent program can be a card.** bobs no longer runs models itself. It starts the programs you already use: Claude Code, Hermes, Antigravity, Codex, OpenCode, or anything else that speaks the Agent Client Protocol.
+- **Agents can ask you first.** If one wants to do something risky, the question shows up in its chat, and you answer yes or no. (Claude Code is the exception: it works without asking, as in bobs today.)
+- **You can talk to an agent while it works,** and `/stop` ends what one of them, or everyone, is doing.
+- **You see more:** a live thinking pane, stats on each card, time left, and what's left of your quota or credit.
+- **Nothing is cut off for taking long.** Agents that go in circles or go silent are noticed instead.
+- **It's smaller:** about a third less code, one crate and two outside libraries, and everything is kept in plain files in `~/bobs`.
+
+**What it doesn't have:** the sandbox, models without an agent program around them, more than one project, jobs planned in steps, shared skills, project memory and the guide. That's a lot, so this isn't simply a better bobs. [docs/REFACTOR.md](docs/REFACTOR.md) has the whole list, both ways, and what has to be decided before it could replace today's version.
+
+## What it is
+
+A board in your terminal for a team of AI agents, each running in its own harness: Claude Code, Antigravity, Hermes, Codex (via `codex-acp`), OpenCode, or any other Agent Client Protocol (ACP) program. One of them leads: you write to the board, and it answers or hands out file-based jobs while you watch live what each agent does.
+
+- **Any ACP harness** plugs in with one entry in `settings.json` or through the add-card screen (`a`)
+- **Single private folder** at `~/bobs` (or `$BOBS_HOME`), created on first start with built-in prompts and templates
+- **Interactive approvals and mid-run steering** for ACP harnesses, plus `/stop` for one agent or everyone
+- **Team lessons** harvested from job reports, merged by the reviewer, and capped at 25 active items
+- **Live monitoring** with a thinking pane (`t`), per-card stats, GPU monitoring (NVIDIA/AMD/Intel), local model server status, and optional weather, Antigravity quota, and OpenRouter balance
 
 ```sh
-git clone https://github.com/jacob-moore22/Counsel-of-Bobs.git
+git clone -b refactor https://github.com/wortheydaniel/Counsel-of-Bobs.git
 cd Counsel-of-Bobs/rust
 ./install.sh
 bobs
 ```
 
-You need Linux, bubblewrap, a C linker and Rust. **[The install steps](rust/README.md#install)** have the details, and [what each agent can reach](rust/README.md#read-this-before-you-use-it) is worth reading before you start.
+You need Linux, a C linker, and Rust 1.91 or newer. **[The install steps](rust/README.md#install)** have the details, and **[what each agent can reach](rust/README.md#read-this-before-you-use-it)** is worth reading before you start — this version does **not** include a built-in sandbox.
 
 | | |
 |---|---|
-| [rust/README.md](rust/README.md) | installing, a first run, what it can do and what it can't yet |
-| [rust/docs/USING.md](rust/docs/USING.md) | every key, command and setting |
+| [docs/REFACTOR.md](docs/REFACTOR.md) | what this branch changes, what's gone, and how it compares to current `bobs` |
+| [rust/README.md](rust/README.md) | installing, a first run, what it can do, and what it can't yet |
+| [rust/docs/USING.md](rust/docs/USING.md) | every key, command, and setting |
+| [rust/docs/HOW_IT_WORKS.md](rust/docs/HOW_IT_WORKS.md) | files, locks, watcher, and harnesses |
+| [rust/docs/TROUBLESHOOTING.md](rust/docs/TROUBLESHOOTING.md) | common problems and fixes |
 | [docs/LATER.md](docs/LATER.md) | decisions, and what might change |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | working on it |
-| [`skills/`](skills/) | the shared skills |
+| [`skills/`](skills/) | kept from the previous version; this branch doesn't load it (skills belong to each harness) |
 | [`extras/game-guard/`](extras/game-guard/) | closes LM Studio (Flatpak) while you play a game |
-
-## If you used the Python version
-
-It's no longer in this repo. The Rust version can't yet lend models to friends, use command-line agents other than Claude Code, Codex and Antigravity, or use APIs that need a key, other than OpenRouter. If you need one of those, stay on the Python version for now: its last commit here is `ec2fb71`.
-
-To move over:
-
-1. **Before you update that copy,** run `bash install.sh --remove` in it. That stops its background program. Your cards, chats and jobs stay in the folder.
-2. Update, and install the Rust version as above.
-3. In a project's folder, run `bobs import` followed by the folder of your Python copy. [What comes over](rust/docs/USING.md#coming-from-the-python-version)
-
-If you've updated already, stop it with `systemctl --user disable --now agents-watch`, and delete `~/.local/bin/agents` and `~/.config/systemd/user/agents-watch.service`.

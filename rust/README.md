@@ -1,47 +1,49 @@
 # bobs
 
-A board in your terminal for AI agents that work on your projects: models on your own hardware or at OpenRouter, Claude Code, Codex and Google's Antigravity. They work side by side, hand work to each other, and you see live what each one does.
+A board in your terminal for a team of AI agents, each running in its own harness: Claude Code, Antigravity, Hermes, Codex (via `codex-acp`), OpenCode, or any other Agent Client Protocol (ACP) program. They work side by side on chats and file-based jobs, and you see live what each one does.
 
-It replaces the Python version. If you used that one, [move over](../README.md#if-you-used-the-python-version) first.
+> This is the `refactor` branch (`0.2.0-preview`). See [../docs/REFACTOR.md](../docs/REFACTOR.md) for how it differs from `0.1.0`.
 
 - [Install](#install) · [Run](#run) · [What it can do](#what-it-can-do) · [Read this before you use it](#read-this-before-you-use-it) · [Not there yet](#not-there-yet)
-- [docs/USING.md](docs/USING.md): every key, command and setting
+- [docs/USING.md](docs/USING.md): every key, command, and setting
+- [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md): folders, files, locks, and harnesses
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): common problems
 
 ## Install
 
-**1. What you need.** Linux, git, a C linker, bubblewrap (the sandbox) and Rust 1.91 or newer.
+**1. What you need.** Linux, git, a C linker, and Rust 1.91 or newer. `curl` is only needed if you turn on weather, local model server status, or OpenRouter balance.
 
 | | |
 |---|---|
-| Fedora | `sudo dnf install git gcc bubblewrap` |
-| Debian, Ubuntu | `sudo apt install git build-essential bubblewrap` |
+| Fedora | `sudo dnf install git gcc` |
+| Debian, Ubuntu | `sudo apt install git build-essential` |
+| Arch | `sudo pacman -S git gcc` |
 | Rust | from [rustup.rs](https://rustup.rs), then open a new terminal |
 
-**2. Install it.** The outside libraries are in the repo, so building needs no internet.
+**2. Install it.** The outside libraries are in `vendor/`, so building needs no internet.
 
 ```sh
-git clone https://github.com/jacob-moore22/Counsel-of-Bobs.git
+git clone -b refactor https://github.com/wortheydaniel/Counsel-of-Bobs.git
 cd Counsel-of-Bobs/rust
 ./install.sh
 ```
 
-This builds bobs, makes the `bobs` command work from any folder, and asks if bobs should start when you log in. If you say yes, a job that was cut off by a crash or a restart goes on by itself. `bobs service off` turns that off again.
+This builds `bobs`, links `~/.local/bin/bobs` (refusing to overwrite another copy or install over an active `0.1.0` `bobs.service`/`bobs daemon`), and asks whether `bobs-watch.service` should start when you log in. Agents only answer messages while the watcher runs. `bobs service off` turns it off again.
 
-If `bobs` isn't found after that, the installer says what to add to your `PATH`. To do it by hand instead, run `cargo build --release` and use `./target/release/bobs`.
+If `bobs` isn't found after installing, add `~/.local/bin` to your `PATH` as the installer prints.
 
-**3. Check it.** `bobs doctor` tests the sandbox and every card you've added, and finds projects whose folder is gone.
+**3. Check it.** `bobs doctor` checks your folder, settings, configured agents, and optional tools (missing harnesses you don't use are listed as optional, not errors).
 
 **4. Have at least one agent.** Any mix will do:
 
 | Agent | Needs |
 |---|---|
-| A model of your own | A running server that speaks the OpenAI format over `http://`, such as vLLM, LM Studio, Ollama or llama.cpp, with a model that can call tools. No key: servers that ask for one don't work yet |
 | Claude Code | `claude` installed and signed in |
-| Codex | `codex` installed and signed in. The one inside the ChatGPT desktop app is found too |
-| Antigravity | Google's Antigravity CLI: `agy` installed and signed in. Run `agy` once by itself to sign in |
-| A model at OpenRouter | `curl`, which most systems have, and [your key](docs/USING.md#openrouter). It costs credits, so give the key a limit there |
-
-On Ubuntu, the sandbox may not start, because Ubuntu limits what bubblewrap needs (`doctor` then says it can't start). Our automatic checks turn that limit off with `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`. It's a protection for your whole computer, so decide for yourself whether you want that.
+| Antigravity | Google's Antigravity CLI: `agy` installed and signed in |
+| Hermes | `hermes` installed (can connect to local servers like LM Studio, vLLM, Ollama, llama.cpp, or OpenRouter) |
+| Codex | `codex-acp` (`npm install -g @agentclientprotocol/codex-acp`) |
+| OpenCode | `opencode` installed |
+| Any other ACP agent | Its command, entered as `["program", "args..."]` |
 
 ## Run
 
@@ -49,89 +51,64 @@ On Ubuntu, the sandbox may not start, because Ubuntu limits what bubblewrap need
 bobs
 ```
 
-Press `g` if you'd rather tell an agent what you want to work on and have it [set up a project with you](docs/USING.md#the-guide). To do it yourself:
+On a fresh start (no `settings.json`), `bobs` creates `~/bobs` (or `$BOBS_HOME`, mode `0700`) with built-in prompts and templates, and opens directly on the **Add a Card** screen. Pick an installed harness (or type a custom ACP command). The first agent you add leads; `lead` in `settings.json` is optional.
 
-1. Start it in your project's folder and press Enter on **Use this folder**. Or choose **Open an existing folder** and find your project, or **Make a new folder**. A project you have in git is best, because then you can undo anything.
-2. The board shows the agents and models it found on this computer. Press Enter on each one you want, then Esc. For another server, choose the last row and type or paste its address.
-3. Choose which skills the agents should use in this project, then Esc. None are on at first.
-4. Pick a card with the arrow keys, press Enter and write to it. `p` shows live what everyone is doing.
+Nothing contacts the internet unless you configure it:
+- **Weather** is off unless `"weather"` is set in `settings.json` (Celsius by default; Fahrenheit for US locales).
+- **Local model server** is polled only when `"model_server"` is set.
+- **OpenRouter balance** is polled only when an OpenRouter key is configured.
+- **Antigravity quota** is polled only when an agent uses `agy` and `agy` is installed.
 
-The first card you add is the lead. `q` closes the board and the work goes on; `bobs shutdown` stops everything.
+**To update:** `git pull`, then `./install.sh`. An idle watcher and board restart automatically when the binary or `settings.json` changes.
 
-**From the Python version:** `bobs import FOLDER` brings over projects, cards, roles, lessons and history. It asks about each and [changes nothing there](docs/USING.md#coming-from-the-python-version).
-
-**To update:** `git pull`, then `./install.sh`. The next `bobs` replaces the old background program once it's idle.
-
-**To remove it:** `./install.sh --remove`, then delete what you don't want to keep: `~/.config/bobs` (settings), `~/.local/share/bobs` (chats and history) and this folder. Your projects stay as they are.
+**To remove it:** `./install.sh --remove` (refuses while an agent is working). Your data in `~/bobs` (or `$BOBS_HOME`) stays for you to keep or delete.
 
 ## What it can do
 
-- **A guide** (`g`), if you want one. You say what you want to work on, and it suggests the project, agents and skills for bobs to set up and start.
-- **Projects.** Each folder you add has its own chats, history, roles and list of switched-on cards. Several can work at once.
-- **A chat with each card**, which it remembers until you clear it.
-- **The Everyone chat.** All cards answer at the same time. The lead does what you ask for, or hands it out.
-- **Another model for a card** (`w`), whenever you like. It picks from what the agent or server offers, and the chat goes on.
-- **Roles and priority**, for each project (`e`). There's one lead. The others can be worker, researcher and reviewer in any mix.
-- **Handing out work.** The lead gives work to a role, and the free card with the lowest priority number gets it. If that card fails, the next one takes over. Nobody reviews their own work if someone else can.
-- **Jobs** (`j`), for work with several parts. The lead makes a plan, the cards do its steps, a card that didn't do the work reviews it, and mistakes go back to be fixed. If something isn't clear, it asks you. A job survives a crash and goes on where it was.
-- **A memory for each project** (`m`). What one agent learns or you explain, the others know next time. It's kept as plain files in the project, and you can read and change all of it.
-- **Skills that all agents share**, in every project (`s`). Agents pick the ones that fit, and can make new ones, which you read and approve. You choose which are on when you start a project.
-- **Live activity** (`p`). What each agent is doing, its commands and their output as they run, and tokens per second.
-- **Safe side by side.** Only one agent changes a project at a time. Others can look and answer meanwhile.
-- **A sandbox for your own models and those at OpenRouter.** They can change the project and nothing else.
-- **Work goes on without the board**, and the history survives a crash.
-- **All of it from the command line** too: `bobs send qwen "Fix the failing test"`.
+- **Any ACP harness plus Claude Code**, managed from the board (`a` to add, `r` to remove, `s` to edit model/effort/lead/reviewer).
+- **Per-agent chats and group chat.** In the group chat, helpers answer in parallel (staying quiet on `PASS`) and the lead responds last. `/new` starts a fresh conversation; `c` archives the chat to `dashboard/chat/archive/`.
+- **File-based jobs** (`<agent>/jobs/<job>/task.txt`), resumable across crashes and pauses (`-`), with exit codes `0` done, `2` paused, `3` blocked.
+- **Interactive approvals and mid-run steering.** ACP permission prompts show in chat and `NEEDS YOU` (one-shot plain `yes` only; defaults to `no` after 4 minutes). Mid-job messages steer immediately on harnesses supporting `/steer`, or interrupt cleanly between steps.
+- **`/stop` brake.** Stops one agent or everyone mid-turn.
+- **Review jobs.** `bobs review <job>` builds a checklist listing all non-hidden files in `work/` (skipping `target`, `node_modules`, `__pycache__`, `vendor`, and `progress.md`).
+- **Self-tidying team lessons.** `LESSON:` / `LESSON(<agent>):` lines from job reports collect in `notes/inbox.md`, get merged by the reviewer into `notes/LESSONS.md` (max 25 active, stale after 45 days).
+- **Live thinking pane (`t` at 180+ columns)**, per-card stats (`CPU`/`RAM` only for processes started by this `bobs`), and **NVIDIA/AMD/Intel GPU** telemetry.
+- **External status cards.** Any script can report onto the board with `bobs stat <name> <STATE> ...`.
+- **Plain-text snapshot.** `bobs --once`.
 
 ## Read this before you use it
 
-What each kind of agent can reach:
+**There is no built-in sandbox in this version.** Containment depends entirely on each harness:
 
 | Agent | Can change | Can read |
 |---|---|---|
-| Your own model | its project | its project, `.env` files too, and installed programs. Not the rest of your home folder. It has internet |
-| A model at OpenRouter | the same as your own model, in the same sandbox | the same |
-| Codex | its project, in Codex's own sandbox | what Codex allows |
-| Antigravity | its project, in its own sandbox, plus temporary files and caches. It can't change anything in `.git`, so it can't stage or commit | what you can, except places with keys and logins, such as `~/.ssh` and `~/.aws`. Its commands have no internet, but it can search the web |
-| Claude Code | **whatever you can: it isn't in a sandbox** | whatever you can |
+| Claude Code | **Whatever you can: not sandboxed** | Whatever you can |
+| Hermes | **Whatever you can: not sandboxed** (unless you sandbox it yourself) | Whatever you can |
+| Antigravity (`agy acp --sandbox`) | Its job folder and `work_folder` (if set), plus what `agy`'s own sandbox allows | What `agy`'s sandbox allows |
+| Codex (`codex-acp`) / OpenCode / custom ACP | Whatever that harness allows | Whatever that harness allows |
 
-- Agents run commands and change files without asking first.
-- Claude Code, Codex and Antigravity use your own accounts, and send what they work on to those companies. A model at OpenRouter sends it to OpenRouter and the provider that runs the model. You choose [what providers may do with it](docs/USING.md#who-gets-your-work). If you don't, it only goes to those that OpenRouter counts as keeping nothing. Your own models don't.
-- Google [allows other programs to run `agy`](https://antigravity.google/docs/faq), but not to use its login themselves or to share an account. bobs only starts `agy`. Terms change, so look at them now and then.
-- A skill steers every agent that reads it, and Claude Code runs a skill's scripts with your permissions. So read one before you approve it. Skills are stored in `skills/` in this repo: **once you push it, anyone who can see the repo can read them**.
-- What agents remember goes to every agent in that project, Claude Code too. A model of your own could pick up something bad from the internet and write it there, so look at the memory (`m`) now and then.
-- Git hooks and settings are protected from Antigravity, your own models and those at OpenRouter in repos that exist when a run starts. You get a note if a model in bobs' sandbox makes a new repo, but not if Antigravity does.
-- Antigravity starts the hooks and servers that it finds in a project's `.agents`, `.agent`, `_agents` and `_agent`, and those aren't in its sandbox. So neither it nor a model in bobs' sandbox can write there, or in the project's memory (`.bobs`). bobs doesn't stop Codex and Claude Code from doing that. If hooks of yours run a script from somewhere else in the project, they can still change that script.
-- Those five folders are always there while Antigravity or a model in bobs' sandbox works in a project. The ones that bobs made go away after that if they're empty. So a tool that wants an empty folder can't use a new project's own folder then, and an agent that switches to another git branch can't update what's in them.
+- Claude Code runs without interactive permission prompts (`--permission-prompts none`). For ACP harnesses, `approve` defaults to `ask` (one-shot `yes` in chat, `no` after 4 minutes), or can be set to `yes` or `no` per agent.
+- Harnesses use your own accounts and send data to whichever provider you configured in that harness. `bobs` itself does not forward prompts to any API.
+- Standing rules (`rules/*.md`) and team lessons (`notes/LESSONS.md`) are included in every job prompt. Review them occasionally if untrusted output could reach a lesson.
+- Built-in files (`watcher_prompt.md`, `TEAM.md`, `templates/`, `rules/README.md`) are replaced when `bobs` updates. Put your own notes in `private/` and other `.md` files in `rules/`.
+- `skills/` in the repo is not read by this version; skills belong to each harness.
 
 ## Not there yet
 
+- Built-in sandboxing (bubblewrap).
+- Direct local model servers or OpenRouter without a harness.
+- Multiple isolated projects.
+- Automated multi-step job planning and failover.
+- Shared skills loading or per-project structured memory.
+- Native Codex support without `codex-acp`.
 - Sharing models with other people.
-- Model servers and paid APIs that need a key or `https://`, other than OpenRouter.
-- Other command-line agents.
-- Linux only, because of the sandbox.
-
-Codex sends whole messages, so its text doesn't appear word by word. Claude Code and Antigravity show a command's output when the command ends, and Antigravity doesn't show its thinking.
+- Linux only.
 
 ## Working on it
 
-- `./check.sh` runs what the automatic checks on GitHub run: formatting, lints and tests, with pretend models. It works offline and needs no accounts.
-- Each crate in `crates/` has one job, listed below. What it may depend on is in `crates/bobs/tests/architecture.rs`, and a test enforces it.
-- Outside libraries are `serde`, `serde_json`, `libc`, `ed25519-dalek` and `sha2`, plus what those need, all in `vendor/`. Adding another is a decision for the owner.
-- A background program, the daemon, owns all state. The board and the commands talk to it over a Unix socket that only you can open. Everything an agent does is an event, which is stored and sent to whoever is watching.
+- `./check.sh` runs `bash -n install.sh`, `cargo fmt --check`, `cargo clippy --all-targets --locked --offline -- -D warnings`, and `cargo test --all-targets --locked --offline`. Everything is pure Rust (plus small shell stubs for fake CLIs); no Python is needed.
+- Single crate in `src/` with only two direct external dependencies: `serde_json` and `libc`. `tests/packages.rs` checks `Cargo.lock` against `tests/approved-packages.txt`.
+- Format with `rustfmt.toml` (`max_width = 140`, `use_small_heuristics = "Max"`).
+- `examples/fake_acp.rs` is the test ACP harness used by `src/harness/acp.rs` and `tests/program.rs`.
 
-| Crate | Its job |
-|---|---|
-| `bobs` | the program: commands, the daemon's socket, `doctor`, `service` and `import` |
-| `bobs-tui` | the board. It only talks to the daemon |
-| `bobs-engine` | projects, cards, chats, jobs, handing out work, and the prompts |
-| `bobs-agents` | runs the agents: our own loop for models on a server or at OpenRouter, Claude Code, Codex and Antigravity |
-| `bobs-models` | streams answers from model servers |
-| `bobs-http` | a small HTTP client and server |
-| `bobs-sandbox` | runs commands in bubblewrap |
-| `bobs-memory` | a project's memory |
-| `bobs-skills` | the shared skills, and approving them |
-| `bobs-store` | the files that everything is kept in |
-| `bobs-proto` | the types that the others share |
-| `bobs-ledger`, `bobs-net` | still empty: they're for sharing models with other people |
-
-Update [docs/USING.md](docs/USING.md) when you change a key, a command or a setting, and `bobs help` in `crates/bobs/src/commands.rs`.
+Update [docs/USING.md](docs/USING.md) when you change a key, command, or setting, and `HELP` in `src/main.rs`.

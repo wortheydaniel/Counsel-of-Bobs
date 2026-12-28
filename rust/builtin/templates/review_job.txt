@@ -1,0 +1,30 @@
+# Replaced when bobs updates. Put your own checklist in private/review_job.txt.
+REVIEW JOB. You are the first reviewer; the lead does the final check using your review, so be exact and specific.
+
+What to review: the finished job in {target}
+{focus}
+The job's instructions: {task_file}
+The agent's own report: {report_file}
+Output files found:
+{files}
+
+Rules
+- Do NOT change any file in {target}. Copy a file into your work folder if you need to open, run, convert, or test it.
+- Write your review to work/review.md, then give the same review as your final reply.
+
+Steps
+0. Check everything against the standing rules in your instructions, one by one. A broken rule is a must-fix.
+1. Read the job's instructions and the agent's report. List every deliverable the instructions asked for, and check that each one exists.
+2. Check each deliverable for its kind of work:
+   - Code and scripts: read the changes, run relevant tests or commands on a copy, and check edge cases, error handling, and output.
+   - Text and documentation: verify facts against sources, check clarity, structure, completeness, and make sure nothing is invented or left over from a template.
+   - Data and spreadsheets: check inputs, units, counts, totals, formulas, and look for missing values or errors.
+   - Documents, slides, and images: render or open every page or image and inspect layout, overlaps, cutoffs, labels, and exact wording.
+3. Anything else in the instructions' own checklist.
+
+work/review.md format
+VERDICT: PASS (ready for the final check) or FIX (list below)
+Then numbered findings, most serious first. For each: file + location (page/sheet/cell/line), what's wrong, what it should be, and severity (must-fix / should-fix / minor).
+End with open questions for the owner if there are any, and one line on what you could not check.
+Last, for each mistake the agent should avoid on its NEXT job (only reusable ones, not this job's facts), add a line
+LESSON(<agent>): ...   (using the name of the agent who did the work). These feed the team lessons in notes/LESSONS.md.
