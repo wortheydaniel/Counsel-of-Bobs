@@ -35,6 +35,7 @@ You need Linux, a C linker, and Rust 1.91 or newer. **[The install steps](rust/R
 | | |
 |---|---|
 | [docs/REFACTOR.md](docs/REFACTOR.md) | what this branch changes, what's gone, and how it compares to current `bobs` |
+| [docs/NEXT_STEPS.md](docs/NEXT_STEPS.md) | two ways to go from here, how big each one is, and what to decide |
 | [rust/README.md](rust/README.md) | installing, a first run, what it can do, and what it can't yet |
 | [rust/docs/USING.md](rust/docs/USING.md) | every key, command, and setting |
 | [rust/docs/HOW_IT_WORKS.md](rust/docs/HOW_IT_WORKS.md) | files, locks, watcher, and harnesses |
