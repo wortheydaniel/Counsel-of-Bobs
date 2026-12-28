@@ -111,7 +111,7 @@ bobs card add acp helper --model my-model --mode auto --look-mode plan -- hermes
 - **`--model`** is one that the agent offers. `bobs model NAME` lists them, and `w` on the board. Without it, the agent uses what it's set to. A chat that's there already can keep the model it had until you clear it.
 - **`--mode` and `--look-mode`** say how freely it works, by the agent's own names: one for work, one for when it may only look. If you get one wrong, the card says which there are.
 - **When it may only look,** such as while another card changes the project, bobs tells it so, gives it its look mode, and refuses what it asks for. It can't do more than that. An agent that changes files anyway isn't stopped, so choose a mode that really only reads, and give it no reviewer or researcher role if there's none.
-- **Nobody approves anything.** What the agent would ask you about is refused, and you get a note. If that happens too often, choose a mode in which it asks less, or allow it in the agent's own settings.
+- **Nobody approves anything.** What the agent would ask you about is refused, and you get a note. Some agents go on without it, others end there. If that happens too often, choose a mode in which it asks less, or allow it in the agent's own settings.
 - What you write while it works, it reads when it's finished with what it's doing.
 - It starts at priority 50, because bobs doesn't know what it costs.
 - An agent that keeps working in a program of its own is told to stop, but bobs can't check that it did. If bobs itself is killed, such an agent can go on for a while.

@@ -17,7 +17,7 @@ fail() { send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"mess
 update() { send "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s-1\",\"update\":$1}}"; }
 say() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; }
 hear() { read -r line || exit 0; printf '%s\n' "$line" >> heard; [[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}; }
-OPTIONS='[{"id":"m","category":"model","currentValue":"own:big","options":[{"value":"own:big","name":"Big"},{"value":"own:tiny","name":"Tiny","description":"Fast"},{"value":"a:same","name":"A"},{"value":"b:same","name":"B"}]},
+OPTIONS='[{"id":"m","category":"model","currentValue":"own:big","options":[{"value":"own:big","name":"Big"},{"value":"own:tiny","name":"Tiny","description":"Fast"},{"value":"a:same","name":"A"},{"value":"b/same","name":"B"},{"value":"c/fast","name":"C"}]},
   {"id":"how","category":"mode","currentValue":"ask","options":[{"value":"ask","name":"Ask"},{"value":"auto","name":"Auto"},{"value":"plan","name":"Plan"}]}]'
 OPTIONS=${OPTIONS//$'\n'/}
 prompt() { say 'All good.'; answer '{"stopReason":"end_turn"}'; }
@@ -114,6 +114,8 @@ fn its_report_becomes_events() {
   update '{"sessionUpdate":"tool_call","toolCallId":"1","title":"terminal","kind":"execute","status":"pending","rawInput":{"command":"cat a.txt"}}'
   update '{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"in_progress"}'
   update '{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"failed","content":[{"type":"content","content":{"type":"text","text":"no such file"}}]}'
+  update '{"sessionUpdate":"tool_call","toolCallId":"3","title":"bash","kind":"execute","status":"pending","rawInput":{"cwd":"/x"}}'
+  update '{"sessionUpdate":"tool_call_update","toolCallId":"3","title":"ls","status":"completed","rawInput":{"command":"ls"}}'
   update '{"sessionUpdate":"tool_call","toolCallId":"2","title":"b.txt","kind":"edit","status":"completed"}'
   say 'All good.'
   answer '{"stopReason":"end_turn","usage":{"inputTokens":2,"cachedReadTokens":100,"outputTokens":7}}'
@@ -129,6 +131,8 @@ fn its_report_becomes_events() {
         tool("1", "shell", "cat a.txt"),
         What::ToolOutput { call: "1".into(), text: "no such file".into() },
         What::ToolEnded { call: "1".into(), ok: false },
+        tool("3", "shell", "ls"),
+        What::ToolEnded { call: "3".into(), ok: true },
         tool("2", "edit", "b.txt"),
         What::ToolEnded { call: "2".into(), ok: true },
         text("\n\nAll good."),
@@ -178,8 +182,14 @@ fn it_gets_the_model_and_the_mode_that_fit() {
         f.settings.model = Some(wrong.into());
         let end = f.run(true, None);
         assert!(end.state == EndState::Error && end.text.contains(&format!("no model called {wrong}")), "{end:?}");
-        assert!(end.text.contains("own:big, own:tiny"));
+        assert!(
+            end.text.contains(if wrong == "same" { "It has: a:same, b/same, own:big" } else { "It has: own:big, own:tiny" }),
+            "{end:?}"
+        );
     }
+    f.settings.model = Some("fast".into());
+    assert_eq!(f.run(true, None), done("All good."));
+    assert!(f.heard("\"c/fast\"").len() == 1);
     let offers = models(&CardKind::Acp(f.settings.clone()), &f.top).unwrap();
     let names: Vec<_> = offers.iter().map(|o| (o.model.as_deref(), o.name.as_str(), o.about.as_str())).collect();
     assert_eq!(
@@ -205,6 +215,12 @@ fn nobody_approves_anything() {
     };
     let yes = r#"{"optionId":"ever","kind":"allow_always"},{"optionId":"yes","kind":"allow_once"}"#;
     assert!(ask(&format!(r#"{yes},{{"optionId":"no","kind":"reject_once"}}"#)).contains(r#""optionId":"no""#));
+    // Some end the turn then, and that has to say why.
+    let f = Fixture::new(
+        r#"prompt() { mine=$id; send '{"id":99,"method":"session/request_permission","params":{"toolCall":{"title":"b.txt","kind":"edit"}}}'
+  hear; id=$mine; answer '{"stopReason":"end_turn"}'; }"#,
+    );
+    assert!(f.run(true, None).text.ends_with("wasn't allowed to do something (edit b.txt)"));
     // It must not remember a no that the owner didn't give.
     assert!(ask(&format!(r#"{yes},{{"optionId":"never","kind":"reject_always"}}"#)).contains(r#""cancelled""#));
 }

@@ -125,6 +125,10 @@ impl Acp<'_> {
             host.event(What::Usage { prompt, completion: count("outputTokens"), millis: 0 });
         }
         match (reader.said.trim(), done["stopReason"].as_str().unwrap_or_default()) {
+            // Some end the turn when they get a no.
+            ("", _) if !reader.refused.is_empty() => {
+                Err(format!("it ended without an answer when it wasn't allowed to do something ({})", reader.refused))
+            }
             ("", "end_turn" | "") => Err("it ended without an answer".into()),
             ("", why) => Err(format!("it ended without an answer ({})", why.replace('_', " "))),
             (said, _) => Ok(End::answer(said)),
@@ -267,10 +271,8 @@ impl Link<'_> {
             let Some(wanted) = wanted else { continue };
             let found = option(&options, what).ok_or(format!("it lets nobody choose a {what}, so the card can't have one"))?.clone();
             let all = choices(&found);
-            let value = pick(&all, wanted).ok_or_else(|| {
-                let names: Vec<_> = all.iter().filter_map(|c| c["value"].as_str()).collect();
-                format!("it has no {what} called {wanted}, or more than one. It has: {}", names.join(", "))
-            })?;
+            let value = pick(&all, wanted)
+                .ok_or_else(|| format!("it has no {what} called {wanted}, or more than one. It has: {}", some(&all, wanted)))?;
             if found["currentValue"] == value {
                 continue;
             }
@@ -329,13 +331,24 @@ fn choices(option: &Value) -> Vec<Value> {
     all.flat_map(|c| c["options"].as_array().cloned().unwrap_or_else(|| vec![c.clone()])).collect()
 }
 
-/// The choice that the owner means: its value or its name, or the end of one value, as in `provider:model`.
+/// The choice that the owner means: its value or its name, or the end of one value, as in `provider:model` or `provider/model`.
 fn pick(choices: &[Value], wanted: &str) -> Option<Value> {
     let exact = choices.iter().find(|c| c["value"] == wanted || c["name"] == wanted);
     // Two providers can have the same model, and the owner may care which one gets the work.
-    let mut ending = choices.iter().filter(|c| c["value"].as_str().is_some_and(|v| v.ends_with(&format!(":{wanted}"))));
+    let ends = |v: &str| v.strip_suffix(wanted).is_some_and(|rest| rest.ends_with([':', '/']));
+    let mut ending = choices.iter().filter(|c| c["value"].as_str().is_some_and(ends));
     let found = exact.or_else(|| ending.next().filter(|_| ending.next().is_none()));
     found.map(|c| c["value"].clone())
+}
+
+/// What to choose from instead, starting with what looks like it. An agent can have hundreds of models.
+fn some(choices: &[Value], wanted: &str) -> String {
+    const SHOWN: usize = 12;
+    let (wanted, mut names) = (wanted.to_lowercase(), choices.iter().filter_map(|c| c["value"].as_str()).collect::<Vec<_>>());
+    names.sort_by_key(|n| !n.to_lowercase().contains(&wanted));
+    let more = names.len().saturating_sub(SHOWN);
+    names.truncate(SHOWN);
+    names.join(", ") + &if more > 0 { format!(", and {more} more") } else { String::new() }
 }
 
 /// Turns the agent's report into events.
@@ -347,10 +360,27 @@ struct Reader {
     moved_on: bool,
     /// Calls that haven't ended.
     open: Vec<String>,
+    /// A call that was announced before the agent knew what exactly it'll do.
+    vague: Option<Value>,
+    /// The last thing that it wasn't allowed to do.
+    refused: String,
 }
 
 impl Reader {
     fn update(&mut self, update: &Value, host: &dyn Host) {
+        if let Some(mut call) = self.vague.take() {
+            if update["toolCallId"] == call["toolCallId"]
+                && let (Some(call), Some(update)) = (call.as_object_mut(), update.as_object())
+            {
+                call.extend(
+                    update
+                        .iter()
+                        .filter(|(name, _)| ["title", "kind", "rawInput"].contains(&name.as_str()))
+                        .map(|(n, v)| (n.clone(), v.clone())),
+                );
+            }
+            self.started(&call, host);
+        }
         match update["sessionUpdate"].as_str().unwrap_or_default() {
             "agent_message_chunk" => {
                 let said = update["content"]["text"].as_str().unwrap_or_default();
@@ -371,18 +401,29 @@ impl Reader {
             }
             "tool_call" => {
                 self.moved_on = true;
-                let (call, (name, detail)) = (text(&update["toolCallId"]), tool(update));
-                host.event(What::ToolStarted { call: call.clone(), name, detail });
-                self.open.push(call);
-                self.ended(update, host);
+                if update["status"] == "pending" && is_vague(update) {
+                    self.vague = Some(update.clone());
+                } else {
+                    self.started(update, host);
+                    self.ended(update, host);
+                }
             }
             "tool_call_update" => self.ended(update, host),
             REFUSED => {
                 let (name, detail) = tool(&update["toolCall"]);
-                host.event(What::Note { text: format!("It wasn't allowed to do something ({name} {detail}), so it goes on without it.") });
+                self.refused = format!("{name} {detail}");
+                host.event(What::Note {
+                    text: format!("It wasn't allowed to do something ({}). Its own settings say what it may do.", self.refused),
+                });
             }
             _ => {}
         }
+    }
+
+    fn started(&mut self, update: &Value, host: &dyn Host) {
+        let (call, (name, detail)) = (text(&update["toolCallId"]), tool(update));
+        host.event(What::ToolStarted { call: call.clone(), name, detail });
+        self.open.push(call);
     }
 
     fn ended(&mut self, update: &Value, host: &dyn Host) {
@@ -403,11 +444,20 @@ impl Reader {
     }
 }
 
+fn command_of(call: &Value) -> Option<&str> {
+    ["command", "CommandLine", "cmd"].iter().find_map(|f| call["rawInput"][*f].as_str())
+}
+
+/// It doesn't say yet what it's about, only which tool it is.
+fn is_vague(call: &Value) -> bool {
+    let input = call["rawInput"].as_object();
+    input.is_some_and(|i| i.is_empty() || call["kind"] == "execute") && command_of(call).is_none()
+}
+
 /// What to call something it does, and what it does it to.
 fn tool(call: &Value) -> (String, String) {
-    let input = &call["rawInput"];
     let title = text(&call["title"]);
-    match ["command", "CommandLine", "cmd"].iter().find_map(|f| input[*f].as_str()) {
+    match command_of(call) {
         Some(command) => ("shell".into(), command.into()),
         None if call["kind"] == "execute" => ("shell".into(), title),
         None => (call["kind"].as_str().filter(|k| *k != "other").unwrap_or("tool").into(), title),
