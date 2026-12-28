@@ -97,6 +97,25 @@ bobs card off gemma    # in this folder's project, or with --project; `on` switc
 
 `--vision` lets a model look at images in the project. `--max-tokens` limits how long a single answer can get: see [below](#when-a-model-gets-stuck).
 
+### Any other agent
+
+Many agents speak the [Agent Client Protocol](https://agentclientprotocol.com), such as Goose, OpenCode or Hermes. Any of them can be a card. Set it up by itself first, then give bobs a name and the command that starts it for the protocol. The agent's own documentation has that command:
+
+```sh
+bobs card add acp goose -- goose acp
+bobs card add acp helper --model my-model --mode auto --look-mode plan -- hermes -p helper acp
+```
+
+- **It works the way you set it up,** with its own tools, memory, skills and limits. That's the reason to do this instead of adding a model: a model runs in bobs' own loop and sandbox, an agent brings its own.
+- **It isn't in bobs' sandbox,** and it can reach whatever you let it. If you want that kept small, set that in the agent.
+- **`--model`** is one that the agent offers. `bobs model NAME` lists them, and `w` on the board. Without it, the agent uses what it's set to. A chat that's there already can keep the model it had until you clear it.
+- **`--mode` and `--look-mode`** say how freely it works, by the agent's own names: one for work, one for when it may only look. If you get one wrong, the card says which there are.
+- **When it may only look,** such as while another card changes the project, bobs tells it so, gives it its look mode, and refuses what it asks for. It can't do more than that. An agent that changes files anyway isn't stopped, so choose a mode that really only reads, and give it no reviewer or researcher role if there's none.
+- **Nobody approves anything.** What the agent would ask you about is refused, and you get a note. If that happens too often, choose a mode in which it asks less, or allow it in the agent's own settings.
+- What you write while it works, it reads when it's finished with what it's doing.
+- It starts at priority 50, because bobs doesn't know what it costs.
+- An agent that keeps working in a program of its own is told to stop, but bobs can't check that it did. If bobs itself is killed, such an agent can go on for a while.
+
 ### When a model gets stuck
 
 bobs doesn't limit how much a model of your own, or one at OpenRouter, thinks or writes. It watches the answer while it's written instead:
@@ -138,7 +157,7 @@ bobs card add openrouter careful --model deepseek/deepseek-v4.1-flash-1214 --eff
 
 On the board: press `a`, go to the last row, and type `openrouter deepseek/deepseek-v4.1-flash-1214`. Models come and go, so look at [OpenRouter's list](https://openrouter.ai/models) for one that you like.
 
-- **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read, and never in a chat, a card or a project. Models in bobs' sandbox can't see it, and Antigravity isn't allowed to read it. Claude Code and Codex can read what you can, so bobs can't keep it from them.
+- **The key** is used for all your OpenRouter cards. It's in a file of its own that only you can read, and never in a chat, a card or a project. Models in bobs' sandbox can't see it, and Antigravity isn't allowed to read it. Claude Code, Codex and agents that you added yourself can read what you can, so bobs can't keep it from them.
 - **What a model can take,** its context and whether it sees images, comes from OpenRouter. If its providers differ, the smallest context counts. `--context` sets something else.
 - **Long answers** aren't limited. bobs [watches them](#when-a-model-gets-stuck), as for your own models. `--max-tokens` sets a limit instead.
 - **Costs.** bobs doesn't limit what you spend. Set a limit for the key at OpenRouter. At every step, a model gets the whole chat again, and some have room for a million tokens. With `--context 128000`, bobs shortens long chats earlier. If the line breaks in the middle of an answer, it's asked again, twice at most. `bobs doctor` checks the key and says how much of its limit is left.
@@ -204,7 +223,7 @@ Helpers do the work in their own chats, so they remember what you discussed ther
 
 - **A card's own chat:** it does what you ask, whatever its role.
 - **Everyone:** all cards answer at once. Those that aren't the lead can only look, and stay quiet if they have nothing to add. Cards also get what was said there as background the next time you write to them.
-- **While a card works,** you can write to it. Your own models and those at OpenRouter read it at their next step, Claude Code, Codex and Antigravity when they finish what they're doing.
+- **While a card works,** you can write to it. Your own models and those at OpenRouter read it at their next step, all others when they finish what they're doing.
 - **If another agent is working in the project,** the card can only look, and the chat says so.
 - **[NEEDS YOU]** means a card can't go on without an answer. Write it in that chat.
 
@@ -360,6 +379,7 @@ In your projects, only the memory is stored, and in this repo only the shared sk
 | "claude isn't installed", but it is | add it with `--program` and the full path |
 | Claude Code, Codex or Antigravity fails | run `claude`, `codex` or `agy` by itself once and sign in |
 | A model at OpenRouter fails | `bobs doctor` says whether the key works. "Out of usage" means that your credits or a limit that you set there are gone |
+| Another agent fails | start it by itself once with the same settings. "It has no mode called" means that its own name for it is another one; the message lists them |
 | Antigravity "wasn't allowed to do something" | it wanted to go outside its sandbox or the project. It goes on without that, and says in its answer what it couldn't do |
 | "`.agents` is a link" (or `.bobs`, `.agent`, `_agents`, `_agent`) | an agent could swap a link for a folder with its own hooks or notes. Put a real folder there, or let it only look |
 | "`.agents` is locked by another program" | something in the project has locked that folder. `lsof .agents` shows what |
