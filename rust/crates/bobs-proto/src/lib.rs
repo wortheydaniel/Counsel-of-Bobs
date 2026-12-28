@@ -31,7 +31,8 @@ use std::collections::BTreeMap;
 /// 10: a card without `max_tokens` has no limit on its answers. Before, that meant 8,000, and an older daemon writes it down.
 /// 11: a card can be [`CardKind::OpenRouter`].
 /// 12: there's a guide, who has a chat of its own.
-pub const PROTOCOL: u32 = 12;
+/// 13: a card can be [`CardKind::Acp`].
+pub const PROTOCOL: u32 = 13;
 
 /// The chat with all cards of a project at once. No card can have this name.
 pub const EVERYONE: &str = "everyone";
@@ -185,6 +186,8 @@ pub enum CardKind {
     /// A model at OpenRouter, paid from the owner's credits. Its commands always run in the sandbox. Boxed, as it has more settings
     /// than the others.
     OpenRouter(Box<OpenRouter>),
+    /// Any other agent that speaks the Agent Client Protocol. It works the way the owner set it up, not in our sandbox.
+    Acp(Acp),
 }
 
 impl Card {
@@ -198,6 +201,7 @@ impl Card {
             CardKind::Antigravity(s) => with("Antigravity", s),
             // Whoever lets providers keep the work should see that wherever the card shows up.
             CardKind::OpenRouter(s) => format!("OpenRouter, {}{}", s.model, s.data.about()),
+            CardKind::Acp(s) => s.model.as_ref().map_or(s.program().into(), |m| format!("{}, {m}", s.program())),
         }
     }
 }
@@ -210,6 +214,7 @@ impl CardKind {
             CardKind::ClaudeCode(s) => CardKind::ClaudeCode(own(s)),
             CardKind::Codex(s) => CardKind::Codex(own(s)),
             CardKind::Antigravity(s) => CardKind::Antigravity(own(s)),
+            CardKind::Acp(s) => CardKind::Acp(Acp { model: offer.model.clone(), ..s.clone() }),
             // What another model can take is filled in again, as for a new card.
             CardKind::OpenRouter(s) => {
                 let context = offer.context.unwrap_or(0);
@@ -245,6 +250,29 @@ pub struct Subscription {
     /// Where the program is, if it isn't in one of the usual places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+}
+
+/// An agent that's started with a command, and talked to over the Agent Client Protocol.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Acp {
+    /// The program and what it's given, such as `["goose", "acp"]`.
+    pub command: Vec<String>,
+    /// One of those that the agent offers. Without one, what it's set to itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How freely it works, by the agent's own name for that. Without one, what it's set to itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// The same for when it may only look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look_mode: Option<String>,
+}
+
+impl Acp {
+    /// The name of its program, for people.
+    pub fn program(&self) -> &str {
+        self.command.first().and_then(|c| c.rsplit('/').next()).unwrap_or_default()
+    }
 }
 
 /// A model at OpenRouter. The key isn't in here: it's the owner's, and it's kept apart from the cards.
@@ -780,6 +808,17 @@ mod tests {
         let card: Card = json::from_str(r#"{"name":"llama","kind":"open_router","model":"acme/llama-9b"}"#).unwrap();
         assert_eq!(card.runs_on(), "OpenRouter, acme/llama-9b");
         assert_eq!(json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap(), card);
+    }
+
+    #[test]
+    fn another_model_for_an_agent_of_your_own_keeps_how_it_works() {
+        let text = r#"{"name":"duck","kind":"acp","command":["/opt/goose","acp"],"mode":"auto","look_mode":"plan"}"#;
+        let card: Card = json::from_str(text).unwrap();
+        assert_eq!((card.runs_on().as_str(), json::from_str::<Card>(&json::to_string(&card).unwrap()).unwrap()), ("goose", card.clone()));
+        let kind = card.kind.with_model(&ModelOffer { model: Some("big".into()), ..ModelOffer::default() }).unwrap();
+        let CardKind::Acp(new) = &kind else { panic!() };
+        assert_eq!((new.command.len(), new.mode.as_deref(), new.look_mode.as_deref()), (2, Some("auto"), Some("plan")));
+        assert_eq!(Card { kind, ..card }.runs_on(), "goose, big");
     }
 
     #[test]

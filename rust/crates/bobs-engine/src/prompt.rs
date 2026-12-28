@@ -157,13 +157,14 @@ pub fn guide(name: &str, facts: &Facts, usual: Option<&Project>, skills: &[Skill
     out += "\nThe cards, which are the agents there are:\n";
     for c in facts.cards {
         let reach = match c.kind {
-            CardKind::ClaudeCode(_) => "can open all of the owner's files",
+            CardKind::ClaudeCode(_) | CardKind::Acp(_) => "can open all of the owner's files",
             CardKind::Codex(_) | CardKind::Antigravity(_) => "can read most of the owner's files, and change only the project's",
             CardKind::ModelServer(_) | CardKind::OpenRouter(_) => "works with the project's files only",
         };
         let cost = match c.kind {
             CardKind::ModelServer(_) => "the owner's own computer, free",
             CardKind::OpenRouter(_) => "costs the owner money each time",
+            CardKind::Acp(_) => "may cost the owner money each time",
             _ => "the owner's paid plan",
         };
         let off = if facts.up.get(&c.name) == Some(&false) { "; its server is off now" } else { "" };

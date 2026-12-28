@@ -1,6 +1,8 @@
-//! The agents themselves: [`NativeLoop`] for models that only answer, which are a server or [`OpenRouter`], and [`Claude`],
-//! [`Codex`] and [`Antigravity`] for the command-line agents that are signed in to the owner's account.
+//! The agents themselves: [`NativeLoop`] for models that only answer, which are a server or [`OpenRouter`], [`Claude`],
+//! [`Codex`] and [`Antigravity`] for the command-line agents that are signed in to the owner's account, and [`Acp`] for any other
+//! agent that speaks the Agent Client Protocol.
 
+mod acp;
 mod antigravity;
 mod claude;
 mod codex;
@@ -13,6 +15,7 @@ mod tools;
 mod utf8;
 mod watch;
 
+pub use acp::{Acp, program_at};
 pub use antigravity::Antigravity;
 pub use claude::Claude;
 pub use codex::Codex;

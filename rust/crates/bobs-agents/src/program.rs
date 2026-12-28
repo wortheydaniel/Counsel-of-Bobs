@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel, sync_channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -84,10 +84,26 @@ pub fn run(
 
 /// The same with every line as it is.
 pub fn run_lines(
-    mut command: Command,
+    command: Command,
     folder: &Path,
     mark: &str,
     input: &str,
+    time: Duration,
+    stop: &Stop,
+    line: &mut dyn FnMut(&[u8]),
+) -> io::Result<Done> {
+    let (say, says) = channel();
+    let _ = say.send(input.as_bytes().to_vec());
+    drop(say);
+    talk(command, folder, mark, says, time, stop, line)
+}
+
+/// The same with input that's still being written while it runs. The input ends when the other side of `says` is dropped.
+pub fn talk(
+    mut command: Command,
+    folder: &Path,
+    mark: &str,
+    says: Receiver<Vec<u8>>,
     time: Duration,
     stop: &Stop,
     line: &mut dyn FnMut(&[u8]),
@@ -103,8 +119,9 @@ pub fn run_lines(
     command.env(RUN, mark).current_dir(folder).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
     ends_with_us(&mut command);
     let mut child = Group(command.spawn()?);
-    let (stdin, input) = (child.0.stdin.take(), input.to_string());
-    thread::spawn(move || stdin.map(|mut to| to.write_all(input.as_bytes())));
+    if let Some(mut to) = child.0.stdin.take() {
+        thread::spawn(move || says.iter().try_for_each(|data| to.write_all(&data)));
+    }
     let stderr = child.0.stderr.take();
     let errors = thread::spawn(move || stderr.map(last_part).unwrap_or_default());
     let (tell, heard) = sync_channel(256);

@@ -1654,3 +1654,43 @@ fn the_board_starts_the_way_you_want() {
     assert_eq!(f.ok(&["mode"]), "guided\n");
     assert!(f.fails(&["mode", "other"]).contains("only guided and bare"));
 }
+
+#[test]
+fn any_agent_that_speaks_the_protocol_can_be_a_card() {
+    let f = Fixture::new(|_, to| say(to, "ok"));
+    let program = f.top.join("goose");
+    let script = r#"#!/bin/bash
+modes='[{"id":"mode","category":"mode","currentValue":"ask","options":[{"value":"ask"},{"value":"auto"},{"value":"plan"}]}]'
+while read -r line; do
+  [[ $line =~ \"id\":([0-9]+) ]] && id=${BASH_REMATCH[1]}
+  case $line in
+    *'"initialize"'*) result='{"agentCapabilities":{"loadSession":true}}' ;;
+    *'"session/new"'*) result="{\"sessionId\":\"s-1\",\"configOptions\":$modes}"; mode=new ;;
+    *'"session/load"'*) result="{\"configOptions\":$modes}"; mode=old ;;
+    *set_config_option*) [[ $line =~ \"value\":\"([a-z]+)\" ]]; mode+=" ${BASH_REMATCH[1]}"; result='{}' ;;
+    *'"session/prompt"'*)
+      echo "{\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"$1, $mode\"}}}}"
+      result='{"stopReason":"end_turn"}' ;;
+  esac
+  echo "{\"id\":$id,\"result\":$result}"
+done
+"#;
+    fs::write(&program, script).unwrap();
+    fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let program = program.to_str().unwrap();
+    let add = ["card", "add", "acp", "duck", "--mode", "auto", "--look-mode", "plan", "--", program, "--acp"];
+    assert!(f.ok(&add).contains("added duck: goose"));
+    assert!(f.ok(&["cards"]).contains(&format!("duck  goose, started with `{program} --acp`, mode auto, or plan if it may only look")));
+    assert!(f.ok(&["send", "duck", "hello"]).ends_with("--acp, new auto\n"));
+    // Not the lead, so it can only look. That chat is another one.
+    assert!(f.ok(&["send", "everyone", "hello"]).contains("--acp, new plan"));
+    assert!(f.ok(&["send", "duck", "again"]).ends_with("--acp, old auto\n"));
+    assert!(f.ok(&["doctor"]).contains("duck: ok"));
+
+    let fails = |more: &[&str]| f.fails(&[&["card", "add"], more].concat());
+    assert!(fails(&["acp", "duck"]).contains("the command that starts it"));
+    assert!(fails(&["acp", "swan", "nowhere-to-be-found"]).contains("isn't installed"));
+    assert!(fails(&["acp", "swan", "--mode", "auto", program]).contains("or neither"));
+    assert!(fails(&["acp", "swan", "--vision", program]).contains("only --model"));
+    assert!(fails(&["codex", "--mode", "auto"]).contains("added with acp"));
+}

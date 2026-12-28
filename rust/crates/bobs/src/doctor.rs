@@ -1,6 +1,6 @@
 //! Checks that everything works, and says what to do if it doesn't.
 
-use bobs_agents::{OpenRouter, find};
+use bobs_agents::{OpenRouter, find, program_at};
 use bobs_models::OpenAiServer;
 use bobs_proto::{Card, CardKind, ModelServer, Project, Subscription, printable};
 use bobs_sandbox::selftest;
@@ -42,6 +42,7 @@ pub fn run(paths: &Paths) -> Result<bool, String> {
             CardKind::ClaudeCode(s) => program("claude", s),
             CardKind::Codex(s) => program("codex", s),
             CardKind::Antigravity(s) => program("agy", s),
+            CardKind::Acp(s) => program_at(s.command.first().map_or("", String::as_str)).map(drop).map(ok),
             CardKind::OpenRouter(s) => OpenRouter::new(s, &paths.openrouter_key()).and_then(|o| o.check()),
             CardKind::ModelServer(server) => check(server).map(ok),
         };
