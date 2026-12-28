@@ -13,6 +13,20 @@
 
 **What it doesn't have:** the sandbox, models without an agent program around them, more than one project, jobs planned in steps, shared skills, project memory and the guide. That's a lot, so this isn't simply a better bobs. [docs/REFACTOR.md](docs/REFACTOR.md) has the whole list, both ways, and what has to be decided before it could replace today's version.
 
+## What could come next
+
+This branch has no projects, shared skills or project memory. Bobs on `main` has them, but not what's new here. There are two ways to get both into one version. **Nothing is decided or built yet,** and the sizes are estimates, with tests.
+
+| | A: build on this branch | B: build on bobs as it is on `main` |
+|---|---|---|
+| **To build** | projects, then skills, then project memory: about 5,200 lines | the best parts of this branch, on top of [#22](https://github.com/wortheydaniel/Counsel-of-Bobs/pull/22): about 2,200 lines |
+| **You'd lose** | the sandbox, models without an agent program around them, the guide, jobs planned in steps | nothing that bobs has now |
+| **You'd get** | a simpler program: no background server, plain files, about a quarter less code than B | today's screens and background server, with agents that can ask you, messages while they work, card stats, quota, and no hard time limits |
+
+**Suggestion: B.** It's less than half the work, and nobody loses anything they use now. A is the better choice only if the simpler design is worth more than that.
+
+[docs/NEXT_STEPS.md](docs/NEXT_STEPS.md) has the steps for each, and what to decide.
+
 ## What it is
 
 A board in your terminal for a team of AI agents, each running in its own harness: Claude Code, Antigravity, Hermes, Codex (via `codex-acp`), OpenCode, or any other Agent Client Protocol (ACP) program. One of them leads: you write to the board, and it answers or hands out file-based jobs while you watch live what each agent does.
